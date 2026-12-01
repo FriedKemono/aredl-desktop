@@ -6,7 +6,7 @@
 // Uses globals from app.js: showTab, state, appSettings, setSetting, selectLevel, hideContextMenu...
 // ---------------------------------------------------------------------------
 (() => {
-  const TOUR_VERSION = 1; // raise this to show the tour again to everyone after adding big new features
+  const TOUR_VERSION = 2; // raise this to show the tour again to everyone after adding big new features
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const q = (sel) => document.querySelector(sel);
@@ -109,6 +109,11 @@
     },
     {
       id: 'packs',
+      before: async () => { // a Packs tab that is tucked into the menu button: the menu opens, so the tab can be seen
+        const b = q('.nav-btn[data-tab="packs"]');
+        if (b && b.closest('#topNavMenu') && typeof setNavMore === 'function') { setNavMore(true); await sleep(200); }
+      },
+      after: () => { if (typeof closeNavMore === 'function') closeNavMore(); },
       target: () => { // the Packs tab; the whole tab bar if that tab is tucked away or squeezed out of view
         const b = q('.nav-btn[data-tab="packs"]'), r = b && b.getBoundingClientRect();
         return r && r.width > 0 && r.height > 0 ? b : (navTop() ? q('#topNav') : q('.sidebar'));
@@ -128,6 +133,23 @@
       body: 'The <b>bell</b> follows the level, the <b>link</b> copies its AREDL address, the <b>arrow</b> opens it on AREDL, and the <b>play</b> button searches it on YouTube.',
     },
     {
+      id: 'findvideo',
+      tab: 'list',
+      needsLevels: true,
+      noScroll: true, // (scrolling closes the menu)
+      before: async () => { // the real search menu opens, so it is what gets highlighted
+        const d = q('#detailInner');
+        if (d) d.scrollTop = 0;
+        const btn = await waitFor(() => { const b = q('#videoBar .vbar-search'); return b && b.offsetWidth > 0 ? b : null; }, 3000);
+        if (btn && typeof openSuffixPop === 'function') { openSuffixPop(btn); await sleep(250); }
+      },
+      after: () => { if (typeof closeSuffixPop === 'function') closeSuffixPop(); },
+      target: () => [q('#videoBar'), q('.suffix-pop')].filter(Boolean),
+      side: 'left',
+      title: 'Find a video',
+      body: '<b>Find Video</b> searches YouTube for the level and plays the first video that works, in the level’s own player. The <b>magnifier</b> opens this menu: the text in the box is added after the level’s name as the search (<b>gd</b> by default). <b>Search</b> uses it, <b>Save</b> keeps it and searches, and clicking a saved suffix searches straight away. <b>Popout</b> moves the playing video to the corner player.',
+    },
+    {
       id: 'rightclick',
       tab: 'list',
       needsLevels: true,
@@ -139,9 +161,13 @@
         await sleep(200); // let any scrolling settle first (scrolling closes the menu)
         const r = row.getBoundingClientRect();
         const open = () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 70, clientY: r.top + r.height / 2 }));
-        open();
-        if (!(await waitFor(() => q('#ctxMenu'), 600))) { open(); await waitFor(() => q('#ctxMenu'), 900); } // opens on the second try if the first was swallowed
-        await sleep(200);
+        // opens again (up to three times) if it was swallowed or something closed it again straight away (a player window stepping back in can take the focus)
+        for (let i = 0; i < 3; i++) {
+          if (!q('#ctxMenu')) open();
+          await waitFor(() => q('#ctxMenu'), 600);
+          await sleep(350);
+          if (q('#ctxMenu')) break;
+        }
       },
       after: () => { if (typeof hideContextMenu === 'function') hideContextMenu(); },
       target: '#ctxMenu',

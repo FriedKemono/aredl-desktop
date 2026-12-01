@@ -74,17 +74,17 @@ const SPEC = {
   showSongNames:   { label: 'Show song names',         check: bool },
   logByPlace:      { label: 'Separate request stats by place', check: bool },
   showAdvanced:    { label: 'Advanced settings shown', check: bool },
-  rateLimitHits:   { label: 'Rate limits found by hitting them', check: (v) => {
-    if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-    const out = {};
-    Object.keys(v).slice(0, 40).forEach((id) => {
-      const h = v[id];
-      if (!/^[A-Za-z0-9._:-]{1,80}$/.test(id) || !h || typeof h !== 'object') return;
-      const count = Math.round(Number(h.count)), at = Math.round(Number(h.at));
-      if (!Number.isFinite(count) || count < 1 || count > 10000000 || !Number.isFinite(at) || at < 0) return;
-      out[id] = { count, unit: h.unit === 'hour' ? 'hour' : 'minute', at };
-    });
-    return out;
+  videoSuffixDefault: { label: 'Default video search suffix', check: (v) => (typeof v === 'string' ? v.trim().slice(0, 60) : undefined) },
+  globalPaletteOn: { label: 'Open the command palette from anywhere', check: bool },
+  globalPaletteKey: { label: 'Global key for the command palette', check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) },
+  notifyFollowed:  { label: 'Desktop notifications for followed levels', check: bool },
+  notifyNewLevels: { label: 'Desktop notifications for new levels', check: bool },
+  newLevelsMins:   { label: 'How often to check for new levels', check: (v) => ([15, 30, 60, 120].includes(v) ? v : undefined) },
+  videoSuffixSaves:{ label: 'Saved video search suffixes', check: (v) => {
+    if (!Array.isArray(v)) return undefined;
+    const out = [];
+    v.forEach((t) => { if (typeof t !== 'string') return; const x = t.trim().slice(0, 60); if (x && !out.some(o => o.toLowerCase() === x.toLowerCase())) out.push(x); });
+    return out.slice(0, 20);
   } },
   toolsExpanded:   { label: 'Level buttons unfolded',  check: bool },
   paletteKey:      { label: 'Command palette key',     check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) }, // Mod = Ctrl on Windows, Cmd on a Mac

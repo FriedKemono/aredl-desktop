@@ -13,3 +13,5 @@
 - [ ] `node --check` on every changed `.js` file.
 - [ ] New run-time file listed in `package.json → build.files` (outside `renderer/**`).
 - [ ] Package named `aredl-desktop-VERSION.zip`.
+- [ ] Run `npm test` (the `tests/` folder: pure functions in `renderer/pure.js`, the sync spec, the 429 learning). New logic that does not need the page or Electron goes in `renderer/pure.js` with a test.
+- [ ] Things measured on one computer (found rate limits, peaks) stay out of the sync spec; every other new setting goes in it.

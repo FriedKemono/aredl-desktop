@@ -55,7 +55,7 @@ rm -rf "$TMP"
 exit 0
 `;
 
-function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase = 'https://api.github.com', fetchImpl = fetch, tools = {}, log = console }) {
+function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase = 'https://api.github.com', fetchImpl = fetch, tools = {}, log = console, offer = null }) {
   const T = { ditto: '/usr/bin/ditto', xattr: '/usr/bin/xattr', sh: '/bin/sh', ...tools };
   const state = { checking: false, downloading: null, staged: null, spawned: false, offeredManual: null };
 
@@ -197,6 +197,8 @@ function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase 
       const { dir, newApp } = await download(rel);
       state.staged = { version: rel.version, dir, newApp, appPath: target };
       progress(-1);
+      // the app shows its own notice (with the changelog); the system dialog is only used when it can't
+      if (offer && offer({ version: rel.version, notes: rel.notes, install: installAndQuit })) return;
       const notes = plainNotes(rel.notes);
       const { response } = await dialog.showMessageBox(win(), {
         type: 'info',

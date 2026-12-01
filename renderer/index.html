@@ -667,6 +667,47 @@
         </div>
       </div>
 
+      <div class="settings-card" id="displayCard">
+        <h3>Display problems</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Hardware acceleration</strong><small>Turn it off if the window ever turns grey or blank. The app restarts when this changes. It stays on this computer.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="hwAccel"> Hardware acceleration</label>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Event log</strong><small>A short log of crashes, a stuck page and graphics problems, for reporting a bug.</small></div>
+            <button class="btn btn-ghost small-btn" id="openEventLog" type="button">Show the log</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-card" id="notifyCard">
+        <h3>Desktop notifications</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Followed levels</strong><small>A desktop notification when a followed level changes in a way chosen on the Followed tab, while the app is in the background.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="notifyFollowed"> Followed levels</label>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>New levels</strong><small>A desktop notification when levels are added to a list. The app asks AREDL for the lists in the background, also while minimised.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="notifyNewLevels"> New levels</label>
+          </div>
+          <div class="setting-line" id="newLevelsMinsLine">
+            <div class="setting-label"><strong>Check for new levels</strong><small>How often the lists are asked for new levels.</small></div>
+            <select id="newLevelsMins">
+              <option value="15">Every 15 minutes</option>
+              <option value="30">Every 30 minutes</option>
+              <option value="60">Every hour</option>
+              <option value="120">Every 2 hours</option>
+            </select>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Test</strong><small>Shows a notification now, to check that the system allows them.</small></div>
+            <button class="btn btn-ghost small-btn" id="notifyTest" type="button">Show a test</button>
+          </div>
+        </div>
+      </div>
+
       <div class="settings-card" id="paletteCard">
         <h3>Command palette</h3>
         <div class="setting-lines">
@@ -675,6 +716,17 @@
             <div class="keybind-row">
               <button class="keybind-btn" id="paletteKeyBtn" type="button" aria-label="Change the command palette key"><kbd id="paletteKeyText">`</kbd></button>
               <button class="btn btn-ghost small-btn" id="paletteKeyReset" type="button">Reset</button>
+            </div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Open from anywhere</strong><small>With the separate key below, the command palette opens in its own small window on the screen in use while AREDL Desktop is in the background, minimised or hidden. The app only comes forward once a result is chosen. The key above only works inside the app.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="globalPaletteOn"> Open from anywhere</label>
+          </div>
+          <div class="setting-line" id="globalKeyLine">
+            <div class="setting-label"><strong>Global key</strong><small>Needs Ctrl / Cmd or Alt. Another app that already uses the same keys stops it from working.</small></div>
+            <div class="keybind-row">
+              <button class="keybind-btn" id="globalKeyBtn" type="button" aria-label="Change the global key"><kbd id="globalKeyText">Ctrl+Shift+K</kbd></button>
+              <button class="btn btn-ghost small-btn" id="globalKeyReset" type="button">Reset</button>
             </div>
           </div>
         </div>
@@ -791,6 +843,7 @@
             <div class="setting-label"><strong>Look up the rest</strong><small id="songBulkInfo">Finds the names of all songs on the lists, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.</small></div>
             <div class="transfer-btns">
               <button class="btn btn-ghost small-btn" id="songBulkBtn">Look up all song names</button>
+              <button class="btn btn-ghost small-btn danger" id="songForgetBtn" data-tip="Delete every saved song name">Forget all song names</button>
               <button class="btn btn-ghost small-btn" id="songBulkStopBtn" hidden>Stop</button>
             </div>
           </div>
@@ -950,11 +1003,19 @@
 </div>
 </template>
 
+<div id="miniBadge" class="mini-badge" hidden role="status">
+  <span class="mini-badge-dot" aria-hidden="true"></span><span class="mini-badge-text">Playing in the background</span><span class="mini-badge-title"></span>
+  <button type="button" class="btn btn-ghost small-btn" data-mb="toggle">Pause</button>
+  <button type="button" class="btn btn-ghost small-btn" data-mb="show" data-tip="Bring the player back">Show</button>
+  <button type="button" class="mini-badge-x" data-mb="close" aria-label="Stop the video" data-tip="Stop the video">×</button>
+</div>
 <script src="countries.js"></script>
 <script src="releases.js"></script>
+<script src="pure.js"></script>
 <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="packs.js"></script>
+  <script src="extras.js"></script>
 <script src="tour.js"></script>
 <script src="whatsnew.js"></script>
 </body>

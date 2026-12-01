@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, nativeImage, shell, dialog, screen, session } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, nativeImage, shell, dialog, screen, session, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -67,6 +67,7 @@ const API_BASE = 'https://api.aredl.net/v2/api';
 
 // Classic levels live under /aredl/..., platformer ones under /arepl/... - the same endpoints otherwise.
 const apiPrefix = (mode) => (mode === 'platformer' ? 'arepl' : 'aredl');
+const Pure = require('./renderer/pure.js'); // small pure functions shared with the page and the tests
 const ENDPOINTS = {
   levels: (mode) => `${API_BASE}/${apiPrefix(mode)}/levels/?exclude_pending=false&exclude_removed=false`,
   levelDetail: (levelId, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}`, // confirmed by user
@@ -474,10 +475,24 @@ function createWindow() {
       mainWindow.setFullScreen(!mainWindow.isFullScreen());
     }
   });
+  // If the page's process dies it is loaded again (not more than three times a minute). The window is drawn again when it comes back.
+  const crashes = [];
+  mainWindow.webContents.on('render-process-gone', (_e, d) => {
+    logEvent('render-process-gone', `${d.reason} ${d.exitCode}`);
+    const now = Date.now(); crashes.push(now);
+    while (crashes.length && now - crashes[0] > 60000) crashes.shift();
+    if (d.reason !== 'clean-exit' && crashes.length <= 3 && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.reload();
+  });
+  mainWindow.on('unresponsive', () => logEvent('unresponsive'));
+  mainWindow.on('responsive', () => logEvent('responsive'));
+  mainWindow.on('restore', repaintMain);
+  mainWindow.on('show', repaintMain);
+  mainWindow.on('focus', repaintMain);
   // the idle screen takes the whole screen (title bar and window buttons included) and gives it back as it was found
   let idleFsWas = null;
   ipcMain.handle('window:idleFullscreen', async (_e, on) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false;
+    if (on && (!mainWindow.isVisible() || mainWindow.isMinimized() || !mainWindow.isFocused())) return false; // never take the screen while another app is in use (on a Mac it would also move the window to its own space)
     if (on) { if (idleFsWas === null) { idleFsWas = mainWindow.isFullScreen(); if (!idleFsWas) mainWindow.setFullScreen(true); } }
     else if (idleFsWas !== null) { const was = idleFsWas; idleFsWas = null; if (!was && mainWindow.isFullScreen()) mainWindow.setFullScreen(false); }
     return true;
@@ -653,6 +668,15 @@ ipcMain.handle('song:getCache', async () => {
 // Looks up many songs one after another, slowly (about one a second) so Newgrounds isn't hammered. Only runs when asked.
 const songBulk = { running: false, stop: false, total: 0, done: 0, failed: 0, current: null, startedAt: 0 };
 const sendSongProgress = () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('song:bulkProgress', { ...songBulk }); };
+// Forget every saved song name (Settings › Song names). Not while the lookup of all names is running: it would save names again at once.
+ipcMain.handle('song:forgetAll', (e) => {
+  if (!fromApp(e)) return { ok: false };
+  if (songBulk.running) return { ok: false, error: 'The lookup of all song names is running. Stop it first.' };
+  const count = Object.keys(loadSongCache()).length;
+  songCache = {};
+  saveSongCache();
+  return { ok: true, count };
+});
 ipcMain.handle('song:bulkStart', async (_e, ids) => {
   if (songBulk.running) return { ok: false, error: 'Already running.' };
   const cache = loadSongCache();
@@ -1101,6 +1125,166 @@ ipcMain.handle('sync:setIntervals', async (_e, v) => {
   return syncIntervals();
 });
 
+// ---- Desktop notifications ----
+// One helper shows them (for the page and for the new-levels check); a click brings the app forward and says where to go.
+function showDesktopNotification({ title, body, tab, refresh }) {
+  if (!Notification.isSupported()) return false;
+  const n = new Notification({ title: String(title || 'AREDL Desktop').slice(0, 90), body: String(body || '').slice(0, 280), icon: path.join(__dirname, 'assets', 'icon.png') });
+  n.on('click', () => { showMainWindow(); if (mainWindow) mainWindow.webContents.send('notify:open', { tab: tab || null, refresh: !!refresh }); });
+  n.show();
+  return true;
+}
+ipcMain.handle('notify:show', (e, p) => {
+  if (!fromApp(e) || !p || typeof p !== 'object') return false;
+  if (!p.force && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return false; // the app is in front: it shows its own toast
+  return showDesktopNotification({ title: p.title, body: p.body, tab: p.tab === 'notifications' ? 'notifications' : null });
+});
+// New levels: every few minutes (Settings › Desktop notifications) both lists are asked for, in the background too. The ids of the last look are kept;
+// the first look only remembers them, so nothing is announced for levels that were already there.
+const levelWatchFile = () => path.join(userDataDir(), 'level-watch.json');
+let levelWatchBusy = false, levelWatchLast = 0;
+async function levelWatchTick() {
+  const s = loadSettings();
+  if (s.notifyNewLevels !== true || levelWatchBusy) return;
+  const mins = [15, 30, 60, 120].includes(Number(s.newLevelsMins)) ? Number(s.newLevelsMins) : 30;
+  if (Date.now() - levelWatchLast < mins * 60000) return;
+  levelWatchBusy = true; levelWatchLast = Date.now();
+  try {
+    let store = {};
+    try { const t = JSON.parse(fs.readFileSync(levelWatchFile(), 'utf8')); if (t && typeof t === 'object') store = t; } catch { store = {}; }
+    const found = [];
+    for (const mode of ['classic', 'platformer']) {
+      const data = await apiFetch(ENDPOINTS.levels(mode));
+      if (!Array.isArray(data) || !data.length) continue;
+      fs.promises.writeFile(levelsCacheFile(mode), JSON.stringify({ hadKey: !!loadApiKey(), savedAt: Date.now(), levels: data })).catch(() => {});
+      if (Array.isArray(store[mode])) { const fresh = Pure.newLevelsFrom(store[mode], data); if (fresh.length) found.push({ mode, fresh }); }
+      store[mode] = data.map(l => String(l.id));
+    }
+    store.at = Date.now();
+    fs.writeFileSync(levelWatchFile(), JSON.stringify(store));
+    for (const f of found) showDesktopNotification({ ...Pure.describeNewLevels(f.fresh, f.mode), tab: 'list', refresh: true });
+  } catch (err) {
+    console.warn('New levels check failed:', err && err.message);
+  } finally { levelWatchBusy = false; }
+}
+setInterval(levelWatchTick, 60 * 1000);
+setTimeout(levelWatchTick, 20 * 1000);
+
+// ---- Global key: opens the command palette from anywhere (Settings › Command palette) ----
+let globalAccel = '';
+// On a Mac the window comes to the space the person is on, as it is, instead of taking them to the space it was last on (the desktop). It joins all spaces
+// only while it is being shown; `skipTransformProcessType` keeps the app a normal app (no Dock icon changes). Over another app's full-screen space this cannot work:
+// macOS then still switches to the window's own space.
+function showMainWindowHere() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (process.platform !== 'darwin') return showMainWindow();
+  try { mainWindow.setVisibleOnAllWorkspaces(true, { skipTransformProcessType: true }); } catch { /* not supported: it still comes forward */ }
+  const shown = showMainWindow();
+  setTimeout(() => { try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.setVisibleOnAllWorkspaces(false, { skipTransformProcessType: true }); } catch { /* nothing to undo */ } }, 800);
+  return shown;
+}
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show(); mainWindow.focus();
+  return true;
+}
+// The global key: when the app is in front, its own palette opens (or closes). When it is not (in the background, minimised or hidden), the palette opens in its own
+// small window on the display the pointer is on, and the app only comes forward once a result is chosen (not on a Mac: there the app comes forward with its own palette).
+// The page keeps the data: the window asks it for the rows.
+const PAL_W = 680, PAL_MIN_H = 110, PAL_START_H = 520, PAL_MAX_H = 600; // (it opens tall and shrinks to its rows)
+let paletteWin = null, paletteShownAt = 0, paletteLoaded = false;
+const paletteAlive = () => !!paletteWin && !paletteWin.isDestroyed();
+const fromPalette = (e) => paletteAlive() && e.sender === paletteWin.webContents;
+const mainJs = (code) => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents.executeJavaScript(code, true) : Promise.resolve(null));
+function ensurePaletteWindow() {
+  if (paletteAlive()) return paletteWin;
+  paletteLoaded = false;
+  const w = new BrowserWindow({
+    width: PAL_W, height: PAL_MIN_H, show: false, transparent: true, backgroundColor: '#00000000', frame: false, resizable: false, minimizable: false, maximizable: false,
+    fullscreenable: false, hasShadow: false, skipTaskbar: true, alwaysOnTop: true, title: 'Command palette',
+    webPreferences: { preload: path.join(__dirname, 'palette-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+  });
+  paletteWin = w;
+  w.setMenuBarVisibility(false);
+  w.setAlwaysOnTop(true, 'screen-saver');
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  w.webContents.once('did-finish-load', () => { paletteLoaded = true; });
+  w.on('blur', () => { if (Date.now() - paletteShownAt > 400) hidePaletteWindow(); }); // a click anywhere else closes it
+  w.on('closed', () => { paletteWin = null; paletteLoaded = false; });
+  w.loadFile(path.join(__dirname, 'renderer', 'palette.html'));
+  return w;
+}
+function hidePaletteWindow() { if (paletteAlive() && paletteWin.isVisible()) paletteWin.hide(); }
+function showPaletteWindow() {
+  const w = ensurePaletteWindow();
+  const display = screen.getDisplayNearestPoint(screen.getCursorScreenPoint()); // the display that is active: the one the pointer is on
+  const startH = Math.min(PAL_START_H, display.workArea.height);
+  const at = Pure.palettePlacement(display.workArea, PAL_W, startH);
+  w.setBounds({ x: at.x, y: at.y, width: PAL_W, height: startH });
+  const go = () => { if (!paletteAlive()) return; paletteShownAt = Date.now(); w.show(); w.focus(); w.webContents.send('pal:show'); };
+  if (paletteLoaded) go(); else w.webContents.once('did-finish-load', () => setTimeout(go, 50));
+  mainJs('window.fx && fx.prepareSearch ? (fx.prepareSearch(), true) : false').catch(() => {}); // what the palette searches is loaded in the background
+}
+ipcMain.handle('pal:theme', async (e) => {
+  if (!fromPalette(e)) return null;
+  try {
+    return await mainJs(`(() => {
+      const names = new Set();
+      for (const sh of document.styleSheets) { let rules; try { rules = sh.cssRules; } catch { continue; } for (const r of rules) { if (r.style) for (const n of r.style) if (n.startsWith('--')) names.add(n); } }
+      for (const el of [document.documentElement, document.body]) for (const n of el.style) if (n.startsWith('--')) names.add(n);
+      const cs = getComputedStyle(document.body), vars = {};
+      names.forEach((n) => { vars[n] = cs.getPropertyValue(n).trim(); });
+      return { htmlClass: document.documentElement.className, bodyClass: document.body.className, vars };
+    })()`);
+  } catch { return null; }
+});
+ipcMain.handle('pal:search', async (e, q) => {
+  if (!fromPalette(e)) return [];
+  try { const r = await mainJs(`(window.fx && fx.remoteSearch) ? fx.remoteSearch(${JSON.stringify(String(q || '').slice(0, 200))}) : []`); return Array.isArray(r) ? r : []; } catch { return []; }
+});
+ipcMain.handle('pal:run', async (e, i, typed) => {
+  if (!fromPalette(e)) return false;
+  hidePaletteWindow();
+  if (!showMainWindow()) return false;
+  await new Promise((r) => setTimeout(r, 120)); // (the window is up before the result opens its page)
+  try { return !!(await mainJs(`(window.fx && fx.remoteRun) ? fx.remoteRun(${JSON.stringify(Number(i) || 0)}, ${JSON.stringify(String(typed || '').slice(0, 200))}) : false`)); } catch { return false; }
+});
+ipcMain.on('pal:close', (e) => { if (fromPalette(e)) hidePaletteWindow(); });
+ipcMain.on('pal:resize', (e, h) => {
+  if (!fromPalette(e) || !paletteWin.isVisible()) return;
+  const b = paletteWin.getBounds(), wa = screen.getDisplayMatching(b).workArea;
+  const height = Math.max(PAL_MIN_H, Math.min(PAL_MAX_H, Math.round(Number(h) || PAL_MIN_H), wa.y + wa.height - b.y));
+  if (height !== b.height) paletteWin.setBounds({ x: b.x, y: b.y, width: PAL_W, height });
+});
+function onGlobalPalette() {
+  if (paletteAlive() && paletteWin.isVisible()) { hidePaletteWindow(); return; } // the key again closes it
+  const inFront = !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized() && mainWindow.isFocused();
+  if (inFront) { mainWindow.webContents.send('palette:global'); return; } // in the app: its own palette, as with the in-app key
+  // The palette window is not used on a Mac: it cannot appear over another app's full-screen space there, so it would be missing exactly when it is wanted.
+  // The app comes forward with its own palette instead.
+  if (process.platform !== 'darwin' && mainWindow && !mainWindow.isDestroyed()) { showPaletteWindow(); return; }
+  if (showMainWindowHere()) { mainWindow.webContents.send('palette:global'); return; }
+  createWindow(); // (a Mac keeps running with no window: the app opens, with its palette)
+  if (mainWindow) mainWindow.webContents.once('did-finish-load', () => setTimeout(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('palette:global'); }, 800));
+}
+function applyGlobalShortcut() {
+  const s = loadSettings();
+  const wanted = s.globalPaletteOn === true ? Pure.toAccelerator(typeof s.globalPaletteKey === 'string' && s.globalPaletteKey ? s.globalPaletteKey : 'Mod+Shift+k') : null;
+  if (globalAccel && globalAccel !== wanted) { try { globalShortcut.unregister(globalAccel); } catch { /* gone already */ } globalAccel = ''; }
+  if (s.globalPaletteOn !== true) return { ok: true };
+  if (!wanted) return { ok: false, error: 'That key can’t be used as a global key.' };
+  if (globalAccel === wanted) return { ok: true };
+  let ok = false;
+  try { ok = globalShortcut.register(wanted, onGlobalPalette); } catch { ok = false; }
+  if (!ok) return { ok: false, error: 'That key is already used by another app, or the system does not allow it. Choose another one.' };
+  globalAccel = wanted;
+  return { ok: true };
+}
+ipcMain.handle('shortcut:apply', (e) => (fromApp(e) ? applyGlobalShortcut() : { ok: false }));
+app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* quitting anyway */ } });
+
 ipcMain.handle('settings:get', async () => loadSettings());
 ipcMain.handle('settings:set', async (_e, patch) => saveSettings(patch && typeof patch === 'object' ? patch : {}));
 
@@ -1325,6 +1509,21 @@ ipcMain.handle('auth:clear', async () => {
 let autoUpdater = null;
 // Mac: electron-updater can't be used (it needs a paid Apple certificate), so mac-updater.js does the same job
 let macUpdater = null;
+// An update that has been downloaded: the page shows it with its changelog (extras.js) and asks to restart. Without a window the system dialog is used instead.
+let pendingUpdate = null; // { version, notes, install }
+function offerUpdate(u) {
+  pendingUpdate = u;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  mainWindow.webContents.send('update:ready', { version: u.version, notes: u.notes });
+  return true;
+}
+ipcMain.handle('update:pending', (e) => (fromApp(e) && pendingUpdate ? { version: pendingUpdate.version, notes: pendingUpdate.notes } : null));
+ipcMain.handle('update:install', (e) => {
+  if (!fromApp(e) || !pendingUpdate) return false;
+  const u = pendingUpdate; pendingUpdate = null;
+  u.install();
+  return true;
+});
 function setupMacUpdates() {
   // electron-builder removes the "build" section from the package.json inside the packaged app, so the repository is
   // read from "repository" (kept in the package) and only then from "build.publish" (present when run from source)
@@ -1333,7 +1532,7 @@ function setupMacUpdates() {
   const fromUrl = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(repoUrl);
   const pub = (pkg.build || {}).publish || {};
   const owner = fromUrl ? fromUrl[1] : pub.owner, repo = fromUrl ? fromUrl[2] : pub.repo;
-  macUpdater = require('./mac-updater').createMacUpdater({ app, dialog, shell, getWindow: () => mainWindow, owner, repo, fetchImpl: (url, options, what) => miscFetch(url, options, what || 'Checked GitHub for an update') }); // every request is listed in Settings → Other requests
+  macUpdater = require('./mac-updater').createMacUpdater({ app, dialog, shell, getWindow: () => mainWindow, owner, repo, offer: offerUpdate, fetchImpl: (url, options, what) => miscFetch(url, options, what || 'Checked GitHub for an update') }); // every request is listed in Settings → Other requests
   return macUpdater.start();
 }
 function setupAutoUpdate() {
@@ -1344,6 +1543,7 @@ function setupAutoUpdate() {
   autoUpdater.autoInstallOnAppQuit = true; // if you ignore the prompt, it installs the next time you Quit
   autoUpdater.on('error', (err) => console.warn('Update check failed:', err && err.message));
   autoUpdater.on('update-downloaded', async (info) => {
+    if (offerUpdate({ version: info.version, notes: info.releaseNotes, install: () => { app.isQuiting = true; autoUpdater.quitAndInstall(); } })) return;
     // the release notes (from renderer/releases.js) travel with the update; show them as plain text
     const raw = Array.isArray(info.releaseNotes) ? info.releaseNotes.map(n => n && n.note).join('\n') : String(info.releaseNotes || '');
     const notes = raw.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, ' ').replace(/\*\*/g, '').trim().slice(0, 900);
@@ -1364,6 +1564,26 @@ function setupAutoUpdate() {
   return true;
 }
 ipcMain.handle('app:version', () => app.getVersion());
+
+// ---- Display problems ----
+// Hardware acceleration can be turned off (Settings › Display problems) when the window turns grey or blank. It has to be decided before the app is ready, so it is
+// read from the settings file at once. It stays on this computer (it is not synced).
+if (loadSettings().hardwareAcceleration === false) app.disableHardwareAcceleration();
+
+// A short log of what went wrong with the display or the page (crashes, a stuck page, the graphics process), kept in the data folder.
+const eventLogPath = () => path.join(userDataDir(), 'events.log');
+function logEvent(kind, detail) {
+  try {
+    const file = eventLogPath();
+    try { if (fs.statSync(file).size > 200 * 1024) fs.writeFileSync(file, fs.readFileSync(file, 'utf8').slice(-100 * 1024)); } catch { /* no log yet */ }
+    fs.appendFileSync(file, `${new Date().toISOString()} ${kind}${detail ? ' ' + String(detail).slice(0, 300) : ''}\n`);
+  } catch { /* logging must never break the app */ }
+}
+// Asks the window to draw itself again: a window that was hidden, minimised or locked away, or whose graphics process restarted, can come back grey.
+function repaintMain() { try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.invalidate(); } catch { /* closing */ } }
+app.on('child-process-gone', (_e, d) => { logEvent('child-process-gone', `${d.type} ${d.reason} ${d.exitCode}`); if (d.type === 'GPU') setTimeout(repaintMain, 800); });
+ipcMain.handle('app:relaunch', (e) => { if (!fromApp(e)) return false; app.relaunch(); app.isQuiting = true; app.quit(); return true; });
+ipcMain.handle('app:showEventLog', (e) => { if (!fromApp(e)) return false; try { fs.appendFileSync(eventLogPath(), ''); shell.showItemInFolder(eventLogPath()); return true; } catch { return false; } });
 ipcMain.handle('update:check', async () => {
   if (process.platform === 'darwin') return macUpdater && app.isPackaged ? macUpdater.check(true) : { status: 'dev' };
   if (!autoUpdater) return { status: process.env.PORTABLE_EXECUTABLE_FILE ? 'portable' : 'dev' };
@@ -1395,6 +1615,9 @@ app.whenReady().then(async () => {
   createWindow();
   if (process.platform !== 'darwin') createTray(); // on a Mac the Dock icon does that job: closing the window keeps the app running, clicking the Dock icon brings it back
   setupAutoUpdate();
+  applyGlobalShortcut();
+  powerMonitor.on('resume', () => { logEvent('resume'); setTimeout(repaintMain, 500); }); // after sleep the window can come back grey
+  powerMonitor.on('unlock-screen', () => setTimeout(repaintMain, 500));
   if (loadApiKey()) startPolling();
 
   app.on('second-instance', () => {
@@ -1503,7 +1726,7 @@ function pGlide(P, from, to, ms, done, opt = {}) {
   // The player is told first how to sit in the bigger window (ww/wh: the size it is about to get). fromClip/toClip: the part of the video that is
   // scrolled out of view at either end, so a partly visible video glides as the whole video with that part revealed or covered.
   pSwapBegin(P);
-  win.webContents.send('mini:glide', { from: rel(from), to: rel(to), ms, ww: nb.width, wh: nb.height, fromClip: opt.fromClip || null, toClip: opt.toClip || null, toDocked: !!opt.toDocked, ack: true });
+  win.webContents.send('mini:glide', { from: rel(from), to: rel(to), ms, ww: nb.width, wh: nb.height, fromClip: opt.fromClip || null, toClip: opt.toClip || null, toDocked: !!opt.toDocked, fade: !!opt.fade, ghost: !!opt.ghost, ack: true });
   win.setBounds(nb);
   pAwaitPlaced(P, () => {
     if (P.glideEnd !== finish || win.isDestroyed()) return;
@@ -1621,6 +1844,38 @@ function pToCorner(P, instant) { // popped out: glides from the page's video to 
   if (from) pGlide(P, from, to, 300, () => settle(true), { fromClip, toDocked: false });
   else settle(false);
 }
+// "Close the player, keep playing": the player shrinks into the page's Popout button (`m.button`, in the page's pixels), or, when that button isn't on screen
+// (`m.down`), drops down below the app at half its size, fading out. The controls, the grips and the video itself disappear at once (`ghost`): only the box with the
+// video's picture moves, so nothing scaled shows. It is only for the animation: afterwards the window is hidden and the video plays on.
+const MINIMISE_MS = 380; // (the same time in app.js)
+function pMinimise(P, m) {
+  if (!pAlive(P) || P.mode !== 'corner' || P.gliding || P.fs || !m || typeof m !== 'object') return false;
+  const mw = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  if (!mw || !mw.isVisible() || mw.isMinimized()) return false;
+  const b = P.win.getBounds();
+  const from = { x: b.x + MINI_PAD, y: b.y + MINI_PAD, w: b.width - MINI_PAD * 2, h: b.height - MINI_PAD * 2 };
+  if (from.w < 40 || from.h < 20) return false;
+  let to;
+  const bt = m.button && typeof m.button === 'object' ? { left: Number(m.button.left), top: Number(m.button.top), width: Number(m.button.width), height: Number(m.button.height) } : null;
+  if (bt && Object.values(bt).every(Number.isFinite) && bt.width > 0 && bt.height > 0) {
+    const cb = mw.getContentBounds(), z = mw.webContents.getZoomFactor() || 1;
+    const w = Math.max(28, Math.round(bt.width * z)), h = Math.max(16, Math.round(w * from.h / from.w));
+    to = { x: Math.round(cb.x + (bt.left + bt.width / 2) * z - w / 2), y: Math.round(cb.y + (bt.top + bt.height / 2) * z - h / 2), w, h };
+  } else if (m.down === true) {
+    const w = Math.round(from.w / 2), h = Math.round(from.h / 2), mb = mw.getBounds();
+    to = { x: from.x + Math.round((from.w - w) / 2), y: Math.max(from.y + from.h, mb.y + mb.height) + 24, w, h };
+  } else return false;
+  stopMiniGesture();
+  pSetVis(P, 1);
+  pGlide(P, from, to, MINIMISE_MS, () => {
+    if (!pAlive(P)) return;
+    const nb = miniBoundsOf(pwCornerRect()); // (the window goes back to its own size and place, see-through, so nothing big is left on the screen)
+    pSend(P, 'mini:place', { mode: 'corner', ww: nb.width, wh: nb.height });
+    P.win.setBounds(nb);
+    pHide(P);
+  }, { fade: true, ghost: true });
+  return true;
+}
 function pHide(P) {
   if (!pAlive(P)) return;
   P.mode = 'hidden'; P.key = ''; P.lkey = '';
@@ -1730,7 +1985,7 @@ ipcMain.on('player:place', (e, p) => {
     P.covered = p.covered === true; P.dim = p.dim === true;
     if (P.mode !== 'docked') pToDocked(P); else pApplyDocked(P);
   } else if (p.mode === 'hidden') {
-    if (P.mode !== 'hidden') pHide(P);
+    if (P.mode !== 'hidden' && !(p.minimise && pMinimise(P, p.minimise))) pHide(P);
   }
 });
 ipcMain.on('player:corner', (e, o) => { const P = o && players.get(o.id); if (fromApp(e) && pAlive(P) && !P.fs && P.mode !== 'corner' && (cornerOn() || o.force === true)) pToCorner(P, o.instant === true); });
@@ -1822,7 +2077,7 @@ ipcMain.on('mini:return', (e) => {
 // docked videos follow the app when it is moved, resized or brought back
 function pwFollowMainWindow(mw) {
   ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'show', 'enter-full-screen', 'leave-full-screen'].forEach(ev => mw.on(ev, () => { for (const P of players.values()) { P.key = ''; P.lkey = ''; pApplyDocked(P); } }));
-  mw.on('closed', () => pDestroyAll());
+  mw.on('closed', () => { pDestroyAll(); if (paletteAlive()) paletteWin.destroy(); }); // (a hidden palette window must not outlive the app window)
 }
 function pDestroyAll() { [...players.values()].forEach(P => pDestroy(P, true)); }
 

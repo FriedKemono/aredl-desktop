@@ -87,7 +87,7 @@
   // How the player sits in the window: docked, it fills the visible part of its page's video (when part of the video is scrolled out of
   // view the player is bigger than the window and offset, so the window just shows the part that is in view); popped out, it has room around it.
   api.onPlace((p) => whenSized('place', p, () => {
-    dock.classList.remove('gliding', 'run', 'clip-glide');
+    dock.classList.remove('gliding', 'run', 'clip-glide', 'fade', 'ghost');
     if (p.mode === 'docked') {
       dock.classList.add('docked');
       dock.style.left = -p.ox + 'px'; dock.style.top = -p.oy + 'px'; dock.style.width = p.w + 'px'; dock.style.height = p.h + 'px';
@@ -114,6 +114,8 @@
     dock.style.setProperty('--glide-clip-from', inset(g.fromClip, t.w / f.w, t.h / f.h)); // (in the player's own size, before the transform scales it)
     dock.style.setProperty('--glide-clip-to', inset(g.toClip, 1, 1));
     dock.classList.toggle('clip-glide', !!(g.fromClip || g.toClip));
+    dock.classList.toggle('ghost', !!g.ghost); // (a minimised player: its controls, grips and video go at once, before the move)
+    dock.classList.toggle('fade', !!g.fade); // (a minimised player fades out over the second half of the move)
     dock.classList.remove('run');
     dock.classList.add('gliding');
     if (goQueued) { goQueued = false; go(); }

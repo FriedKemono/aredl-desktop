@@ -93,7 +93,7 @@ function errMsg(err) {
 // Toast + clipboard
 // ---------------------------------------------------------------------------
 let toastTimer = null;
-function showToast(text) {
+function showToast(text, ms = 1600) {
   let el = document.getElementById('toast');
   if (!el) {
     el = document.createElement('div');
@@ -103,7 +103,7 @@ function showToast(text) {
   el.textContent = text;
   el.classList.add('show');
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.remove('show'), 1600);
+  toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 async function copyText(text, label, { silent = false } = {}) {
   const value = String(text);
@@ -348,7 +348,7 @@ async function jumpToLevel(levelId, hintMode) {
   applyFilters(); // rebuilds the list (now correctly marking it selected) and scrolls it into view
 }
 document.addEventListener('click', (e) => {
-  if (e.target.closest('[data-fav-remove], .icon-tool:not([data-jump]), .copyable, [data-follow-opt], .fav-label')) return;
+  if (e.target.closest('[data-fav-remove], .icon-tool:not([data-jump]), .copyable, [data-follow-opt], .fav-label, [data-profile-video]')) return;
   const link = e.target.closest('[data-jump]');
   if (link) {
     e.preventDefault();
@@ -657,7 +657,7 @@ $('#navMenuToggle').addEventListener('change', () => {
 // ---- Top bar: the menu button (tabs tucked into a dropdown) ----
 const navMoreEl = $('#navMore');
 const navMoreBtn = $('#navMoreBtn');
-const navMoreOutside = (e) => { if (!navMoreEl.contains(e.target)) closeNavMore(); };
+const navMoreOutside = (e) => { if (!navMoreEl.contains(e.target) && !(e.target.closest && e.target.closest('.tour-block, .tour-card'))) closeNavMore(); }; // (the tour keeps it open while it shows it)
 function setNavMore(open) {
   navMoreEl.classList.toggle('open', open);
   navMoreBtn.setAttribute('aria-expanded', String(open));
@@ -1577,6 +1577,11 @@ function placeOf(e) {
 
 // When a place answers 429 (too many requests), the number of its requests that went through in that period (a minute, or the place's own published period) is kept as its limit.
 // It is saved (appSettings.rateLimitHits) until it is cleared, and replaced when a later 429 finds a higher or lower number.
+// The most requests in a minute that went through without a 429, per place, kept between sessions (appSettings.rateLimitPeaks; stays on this computer).
+function ratePeaks() {
+  const h = appSettings.rateLimitPeaks;
+  return h && typeof h === 'object' && !Array.isArray(h) ? h : {};
+}
 function rateHits() {
   const h = appSettings.rateLimitHits;
   return h && typeof h === 'object' && !Array.isArray(h) ? h : {};
@@ -1656,19 +1661,13 @@ function renderApiLog() {
 }
 
 // The note under the figures: each place the app contacts, the limit its service publishes (or the one found by hitting it), and this app's current rate against it.
-// The most requests to one place that went through (no 429) inside any 60 seconds so far this session.
-function peakPerMinute(list, ts) {
-  const times = list.filter(e => e.status !== 429).map(ts).filter(Number.isFinite).sort((a, b) => a - b);
-  let best = 0, lo = 0;
-  for (let i = 0; i < times.length; i++) { while (times[i] - times[lo] > 60000) lo++; best = Math.max(best, i - lo + 1); }
-  return best;
-}
 function renderRateLimits(all, now, ts) {
   const box = document.getElementById('rateLimits');
   if (!box) return;
   const places = LOG_PLACES.slice();
   all.forEach(e => { const p = placeOf(e); if (!places.some(x => x.id === p.id)) places.push(p); });
   const hits = rateHits();
+  const peaks = ratePeaks(), newPeaks = {};
   const hostOf = (e) => { try { return new URL(e.url).hostname; } catch { return ''; } };
   const rows = places.map(p => {
     const mine = all.filter(e => placeOf(e).id === p.id);
@@ -1690,7 +1689,9 @@ function renderRateLimits(all, now, ts) {
       if (seen) { limitText = `${seen.rlLimit.toLocaleString()} (reported by the server)`; usage = seen.rlRemaining != null ? `${seen.rlRemaining.toLocaleString()} left at ${new Date(seen.timestamp).toLocaleTimeString()}` : ''; }
       else {
         // no limit found: it is above the most requests that went through in a minute so far (a dash while there are none)
-        const peak = peakPerMinute(mine, ts);
+        const sess = Pure.peakPerMinute(mine, ts), kept = peaks[p.id] && Number.isFinite(peaks[p.id].count) ? peaks[p.id].count : 0;
+        if (sess > kept) newPeaks[p.id] = { count: sess, at: Date.now() };
+        const peak = Math.max(sess, kept);
         limitText = peak ? `>${peak.toLocaleString()}` : '—';
         limitSub = peak ? 'Not hit yet' : '';
         orange = true;
@@ -1703,17 +1704,19 @@ function renderRateLimits(all, now, ts) {
       <span class="rl-now"><b>${perMin}</b>/min${usage ? ` · ${escapeHtml(usage)}` : ''}${waited ? ` · asked to wait ${waited.retryAfter}s` : ''}</span>
     </div>`;
   }).join('');
-  const any = Object.keys(hits).length > 0;
+  if (Object.keys(newPeaks).length) setSetting('rateLimitPeaks', Object.assign({}, peaks, newPeaks));
+  const any = Object.keys(hits).length > 0 || Object.keys(peaks).length > 0 || Object.keys(newPeaks).length > 0;
   box.innerHTML = `<div class="rl-titlebar"><div class="rl-title">Rate limits</div>
       <button type="button" class="btn btn-ghost small-btn" data-rl-clear data-tip="Forget the limits found by hitting them"${any ? '' : ' disabled'}>Clear found limits</button></div>
     <div class="rl-head"><span>Place</span><span>Limit</span><span>This app now</span></div>${rows}
-    <div class="rl-key"><i></i><span>Orange: a limit found by using the app. A number is what went through in that period when the place answered 429 (too many requests); “>” is the most that went through in a minute so far without one; a dash means no requests yet. A found number stays until it is cleared or a later 429 changes it.</span></div>
+    <div class="rl-key"><i></i><span>Orange: a limit found by using the app. A number is what went through in that period when the place answered 429 (too many requests); “>” is the most that went through in a minute so far without one (kept between sessions); a dash means no requests yet. They stay on this computer until cleared; a found number also changes with a later 429.</span></div>
     <p class="dim rl-foot">Only limits the services publish are listed otherwise: Google Drive’s and GitHub’s. The AREDL API, Newgrounds, YouTube and the game server don’t publish one, so the app keeps its own requests few and spaced out. “Reported by the server” shows a limit a response itself declared.</p>`;
 }
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-rl-clear]');
   if (!btn || btn.disabled) return;
   setSetting('rateLimitHits', {});
+  setSetting('rateLimitPeaks', {});
   renderApiLog();
 });
 
@@ -2649,6 +2652,7 @@ async function checkFollowed({ manual = false } = {}) {
     if (added) {
       await saveFollowNotifs();
       bumpNotifBadge(added);
+      if (appSettings.notifyFollowed === true && !document.hasFocus()) window.aredl.desktopNotify({ ...Pure.describeFollowNotices(followNotifs.slice(0, added)), tab: 'notifications' }).catch(() => {}); // (in the background: the toast below would not be seen)
       showToast(`${added} new update${added === 1 ? '' : 's'} on followed levels`);
       if (document.getElementById('tab-notifications').classList.contains('active')) renderNotifications();
     } else if (manual) {
@@ -3783,7 +3787,7 @@ document.addEventListener('contextmenu', (e) => {
 });
 document.addEventListener('mousedown', (e) => { if (!e.target.closest('#ctxMenu') && !e.target.closest('#tour')) hideContextMenu(); }); // (clicking the tour's own card or dimmed area must not dismiss the demo menu)
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideContextMenu(); });
-window.addEventListener('blur', hideContextMenu);
+window.addEventListener('blur', () => { if (!document.getElementById('tour')) hideContextMenu(); }); // (during the tour a player window coming back can take the focus for a moment: that must not close the demo menu)
 window.addEventListener('resize', hideContextMenu);
 document.addEventListener('scroll', hideContextMenu, true);
 
@@ -4310,7 +4314,9 @@ function starSvg(cls) {
 function videoStageHtml(multi) {
   return `<div class="video-stage${multi ? ' multi' : ''}" id="videoStage">
     <div class="video-bar" id="videoBar">
-      <button type="button" class="vbar-btn" data-find-video data-tip="Search YouTube for a video of this level and play the first that works">Find Video</button>
+      <button type="button" class="vbar-search" data-video-suffix aria-haspopup="true" aria-expanded="false" aria-label="Search with a suffix" data-tip="Search with your own suffix"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg></button>
+      <button type="button" class="vbar-btn" data-find-video data-tip="Search YouTube for a video of this level and play the first that works, in the video player">Find Video</button>
+      <button type="button" class="vbar-btn" data-next-result hidden data-tip="Play the next search result in the same place">Next result</button>
       <button type="button" class="vbar-btn" data-popout data-tip="Move the playing video to the corner player" disabled>Popout</button>
     </div>
     <button class="multi-nav" data-multi-nav="-1" title="Previous level" aria-label="Previous level">&lt;</button>
@@ -4501,35 +4507,165 @@ document.addEventListener('click', (e) => {
   if (b.hasAttribute('data-cc-load')) loadCustomCopies(level, mode); else ccOpen(level, mode);
 });
 
-// ---- "Find video": for a video YouTube won't play here. Searches YouTube for the level's name + "gd" in the background and tries the first ten
-// results in the miniplayer, the next one when a video can't be played either ----
-async function findVideoFor(name, btn, returnTo = null) {
-  if (btn.disabled) return;
-  const label = btn.textContent;
-  const reset = () => { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; updateVideoBar(); };
-  btn.disabled = true; btn.dataset.busy = '1'; btn.textContent = 'Searching…';
-  let ids = [];
-  try { ids = ((await window.aredl.searchYouTube(`${name} gd`)) || {}).ids || []; }
-  catch (err) { showToast(`Couldn't search YouTube: ${errMsg(err)}`); reset(); return; }
-  ids = ids.slice(0, 10);
-  if (!ids.length) { showToast('No video was found for that level'); reset(); return; }
-  for (let i = 0; i < ids.length; i++) {
-    btn.textContent = `Trying video ${i + 1} of ${ids.length}…`;
-    const d = miniPlay({ vid: ids[i], title: name, returnTo, found: true });
+// ---- "Find video": for a video YouTube won't play here. Searches YouTube for the level's name + a suffix ("gd" unless another one is given) in the background and tries the first ten
+// results in the page's own video player (the slot that was there), the next one when a video can't be played either ----
+const DEFAULT_VIDEO_SUFFIX = 'gd';
+let findVideoBusy = false;
+// Put `vid` where the level's video player is: the slot is replaced and a player is made on the new one (the old player is closed).
+function mountFoundVideo(vid, name, returnTo, target) {
+  const wrap = document.createElement('div');
+  wrap.innerHTML = slotHtml(vid);
+  const el = wrap.firstElementChild;
+  const zone = target.zone && target.zone.isConnected ? target.zone : null;
+  const old = zone ? zone.querySelector('.video-slot') : (target.slot && target.slot.isConnected ? target.slot : null);
+  if (old) old.replaceWith(el); else if (zone) zone.replaceChildren(el); else return null;
+  // the players that were on the replaced slot go (one popped out into the corner carries on)
+  [...docks].forEach(x => { if (!x.standalone && x.mode !== 'corner' && old && (x.slot === old || x.origin === old)) x.destroy(); });
+  const d = dockPlay({ vid, slot: el, title: name, onReturn: returnTo, autoplay: true });
+  d.found = true;
+  return { d, slot: el };
+}
+const videoDefaultSuffix = () => { const v = appSettings.videoSuffixDefault; return typeof v === 'string' && v.trim() ? v.trim() : DEFAULT_VIDEO_SUFFIX; };
+// The results of the last search, so "Next result" can move on to the next one.
+let foundSession = null; // { ids, i, name, returnTo, target, slot }
+// Tries session.ids from `from` on in the page's player: the first that plays (or is closed by the person) stops it. Returns whether one did.
+async function runFoundResults(session, from, say) {
+  const { ids } = session;
+  for (let i = from; i < ids.length; i++) {
+    say(`Trying video ${i + 1} of ${ids.length}…`);
+    const m = mountFoundVideo(ids[i], session.name, session.returnTo, session.target);
+    if (!m) { showToast('The video player is no longer on screen'); return true; }
+    const d = m.d; session.target.slot = m.slot; session.slot = m.slot; session.i = i;
     // it plays, or YouTube says it can't within a few seconds (or the player was closed: then it stops here)
     const ok = await new Promise((resolve) => {
       const t0 = Date.now();
       const tick = setInterval(() => {
-        if (!docks.has(d)) { clearInterval(tick); resolve(true); }
+        if (!docks.has(d) || !m.slot.isConnected) { clearInterval(tick); resolve(true); }
         else if (d.error) { clearInterval(tick); resolve(false); }
         else if (d.playing || Date.now() - t0 > 7000) { clearInterval(tick); resolve(true); }
       }, 200);
     });
-    if (ok) { reset(); return; }
-    d.destroy();
+    if (ok) return true;
   }
-  showToast(`None of the first ${ids.length} results could be played here`);
+  showToast(from === 0 ? `None of the first ${ids.length} results could be played here` : 'No more results could be played here');
+  return false;
+}
+async function findVideoFor(name, btn, returnTo = null, { suffix = null, slot = null, zone = null } = {}) {
+  if (findVideoBusy || (btn && btn.disabled)) return;
+  const sfx = suffix == null ? videoDefaultSuffix() : suffix;
+  findVideoBusy = true;
+  const label = btn ? btn.textContent : '';
+  const say = (t) => { if (btn && btn.isConnected) btn.textContent = t; };
+  const reset = () => { findVideoBusy = false; if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = label; delete btn.dataset.busy; } updateVideoBar(); };
+  if (btn) { btn.disabled = true; btn.dataset.busy = '1'; }
+  say('Searching…');
+  let ids = [];
+  try { ids = ((await window.aredl.searchYouTube(`${name} ${sfx}`.trim())) || {}).ids || []; }
+  catch (err) { showToast(`Couldn't search YouTube: ${errMsg(err)}`); reset(); return; }
+  ids = ids.slice(0, 10);
+  if (!ids.length) { showToast('No video was found for that level'); reset(); return; }
+  foundSession = { ids, i: -1, name, returnTo, target: { slot, zone }, slot: null };
+  await runFoundResults(foundSession, 0, say);
   reset();
+}
+// "Next result": the next of the last search's results, in the same place.
+async function nextFoundResult() {
+  const s = foundSession;
+  if (!s || findVideoBusy || !s.slot || !s.slot.isConnected) return;
+  if (s.i + 1 >= s.ids.length) { showToast('That was the last result'); return; }
+  const btn = document.querySelector('[data-next-result]');
+  findVideoBusy = true;
+  if (btn) btn.disabled = true;
+  try { await runFoundResults(s, s.i + 1, (t) => { if (btn && btn.isConnected) btn.textContent = t; }); }
+  finally { findVideoBusy = false; if (btn && btn.isConnected) btn.disabled = false; updateVideoBar(); }
+}
+
+// ---- Search with a suffix: the magnifier beside Find Video opens a menu. Its text is added after the level's name as the YouTube search; saved suffixes are kept in the videoSuffixSaves setting ----
+function videoSuffixSaves() {
+  const v = appSettings.videoSuffixSaves;
+  return Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()) : [];
+}
+let suffixPop = null;
+function closeSuffixPop() {
+  if (!suffixPop) return;
+  const p = suffixPop; suffixPop = null;
+  p.el.remove(); p.anchor.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('mousedown', p.onDown, true);
+  document.removeEventListener('keydown', p.onKey, true);
+  window.removeEventListener('scroll', p.onScroll, true);
+  window.removeEventListener('resize', closeSuffixPop);
+}
+function openSuffixPop(anchor) {
+  if (suffixPop && suffixPop.anchor === anchor) { closeSuffixPop(); return; }
+  closeSuffixPop();
+  const level = barLevel();
+  if (!level) return;
+  const el = document.createElement('div');
+  el.className = 'suffix-pop';
+  el.setAttribute('role', 'dialog');
+  el.innerHTML = `<div class="suffix-title">Search with a suffix</div>
+    <p class="suffix-help">The text in the box is added after the level’s name as a YouTube search, for example “${escapeHtml(level.name)} ${escapeHtml(videoDefaultSuffix())}”. The first result that can be played is shown in the video player.</p>
+    <div class="suffix-row"><input type="text" class="suffix-input" maxlength="60" spellcheck="false" autocomplete="off" aria-label="Search suffix" value="${escapeHtml(videoDefaultSuffix())}"><button type="button" class="btn btn-ghost small-btn" data-suffix-save>Save</button></div>
+    <div class="suffix-default"></div>
+    <div class="suffix-saves-wrap" hidden><div class="suffix-saves-label">Saved</div><div class="suffix-saves"></div></div>
+    <button type="button" class="btn suffix-go" data-suffix-go>Search</button>`;
+  document.body.appendChild(el);
+  const input = el.querySelector('.suffix-input');
+  const saveBtn = el.querySelector('[data-suffix-save]');
+  const refresh = () => {
+    const saves = videoSuffixSaves();
+    const cur = input.value.trim();
+    el.querySelector('.suffix-saves-wrap').hidden = !saves.length;
+    const def = videoDefaultSuffix();
+    el.querySelector('.suffix-default').innerHTML = `Find Video uses <b>${escapeHtml(def)}</b>. Star a saved suffix to change that.`;
+    el.querySelector('.suffix-saves').innerHTML = saves.map(t => `<span class="suffix-chip"><button type="button" class="suffix-star${t === def ? ' on' : ''}" data-suffix-star="${escapeHtml(t)}" aria-label="${t === def ? 'Stop using this suffix by default' : 'Use this suffix by default'}" data-tip="${t === def ? 'Default for Find Video (click to reset)' : 'Make this the default for Find Video'}">${t === def ? '★' : '☆'}</button><button type="button" class="suffix-use" data-suffix-use="${escapeHtml(t)}" data-tip="Search with this suffix">${escapeHtml(t)}</button><button type="button" class="suffix-del" data-suffix-del="${escapeHtml(t)}" aria-label="Remove saved suffix ${escapeHtml(t)}" data-tip="Remove">×</button></span>`).join('');
+    const dup = saves.some(t => t.toLowerCase() === cur.toLowerCase());
+    saveBtn.disabled = !cur;
+    saveBtn.dataset.tip = !cur ? 'Type a suffix first' : dup ? 'Already saved: search with it' : 'Save this suffix and search with it';
+  };
+  const go = () => {
+    const suffix = input.value.trim();
+    const bar = document.querySelector('[data-find-video]');
+    closeSuffixPop();
+    findVideoFor(level.name, bar, () => jumpToLevel(level.level_id, modeOfLevel(level)), { suffix, zone: document.getElementById('panelVideoZone') });
+  };
+  el.addEventListener('click', (e) => {
+    if (e.target.closest('[data-suffix-go]')) { go(); return; }
+    if (e.target.closest('[data-suffix-save]')) {
+      const cur = input.value.trim();
+      const saves = videoSuffixSaves();
+      if (!cur) return;
+      if (!saves.some(t => t.toLowerCase() === cur.toLowerCase())) setSetting('videoSuffixSaves', [...saves, cur].slice(-20));
+      go(); return; // saving also searches
+    }
+    const use = e.target.closest('[data-suffix-use]');
+    if (use) { input.value = use.dataset.suffixUse; go(); return; } // a saved suffix searches straight away
+    const star = e.target.closest('[data-suffix-star]');
+    if (star) { setSetting('videoSuffixDefault', star.dataset.suffixStar === videoDefaultSuffix() ? '' : star.dataset.suffixStar); refresh(); return; }
+    const del = e.target.closest('[data-suffix-del]');
+    if (del) { setSetting('videoSuffixSaves', videoSuffixSaves().filter(t => t !== del.dataset.suffixDel)); refresh(); }
+  });
+  input.addEventListener('input', refresh);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  refresh();
+  // under the magnifier, its right edge level with the bar's; above it when there is no room below
+  const ar = anchor.getBoundingClientRect(), barR = (document.getElementById('videoBar') || anchor).getBoundingClientRect();
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let left = Math.min(barR.right - w, window.innerWidth - w - 12);
+  left = Math.max(12, left);
+  let top = ar.bottom + 8;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, ar.top - h - 8);
+  el.style.left = left + 'px'; el.style.top = top + 'px';
+  anchor.setAttribute('aria-expanded', 'true');
+  const onDown = (e) => { if (!el.contains(e.target) && !anchor.contains(e.target) && !(e.target.closest && e.target.closest('.tour-block, .tour-card'))) closeSuffixPop(); }; // (the tour keeps it open while it shows it)
+  const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeSuffixPop(); anchor.focus(); } };
+  const onScroll = (e) => { if (!el.contains(e.target)) closeSuffixPop(); };
+  document.addEventListener('mousedown', onDown, true);
+  document.addEventListener('keydown', onKey, true);
+  window.addEventListener('scroll', onScroll, true);
+  window.addEventListener('resize', closeSuffixPop);
+  suffixPop = { el, anchor, onDown, onKey, onScroll };
+  input.focus(); input.select();
 }
 // The level the bar above the video is about: the selected one, or the one on show in a range.
 function barLevel() {
@@ -4540,9 +4676,13 @@ document.addEventListener('click', (e) => {
   const find = e.target.closest('[data-find-video]');
   if (find && !find.disabled) {
     const level = barLevel();
-    if (level) findVideoFor(level.name, find, () => jumpToLevel(level.level_id, modeOfLevel(level)));
+    if (level) findVideoFor(level.name, find, () => jumpToLevel(level.level_id, modeOfLevel(level)), { zone: document.getElementById('panelVideoZone') });
     return;
   }
+  const nxt = e.target.closest('[data-next-result]');
+  if (nxt && !nxt.disabled) { nextFoundResult(); return; }
+  const sfx = e.target.closest('[data-video-suffix]');
+  if (sfx) { openSuffixPop(sfx); return; }
   const pop = e.target.closest('[data-popout]');
   if (pop && !pop.disabled) popOutNow();
 });
@@ -4559,17 +4699,38 @@ function popOutNow() {
   const ctx = d.slot && d.slot._ctx;
   miniPlay({ vid: d.vid, title: d.title, time: d.liveTime(), returnTo: ctx && ctx.onReturn ? ctx.onReturn : null });
 }
-// Find Video is off while a video it found is playing (also the one in a video's error message); Popout is on while there is a video to pop out.
+// Popout is on while there is a video to pop out.
 function updateVideoBar() {
-  const foundPlaying = [...docks].some(d => d.found && d.isPlaying());
-  document.querySelectorAll('[data-find-video], .slot-find').forEach(b => {
-    if (b.dataset.busy) return;
-    b.disabled = foundPlaying;
-    b.title = foundPlaying ? 'A video found with this button is playing. Close it first.' : '';
-  });
   const can = !!popTarget();
   document.querySelectorAll('[data-popout]').forEach(b => { b.disabled = !can; });
+  // "Next result" while the found video's place is on screen and results are left
+  const f = foundSession, more = !!(f && f.slot && f.slot.isConnected && f.i + 1 < f.ids.length);
+  document.querySelectorAll('[data-next-result]').forEach(b => { if (b.hidden === more) b.hidden = !more; if (more && !b.dataset.busy && !b.disabled) { const t = `Next result (${f.i + 2}/${f.ids.length})`; if (b.textContent !== t) b.textContent = t; } }); // (only when it changed: every change makes the page re-measure)
+  updateMiniBadge();
 }
+// ---- The badge for a minimised player: shown while a video keeps playing with the player closed ----
+function minimisedDock() { return [...docks].find(d => d.mode === 'hidden' && d.host === 'window' && d.userHidden) || null; }
+function updateMiniBadge() {
+  const badge = document.getElementById('miniBadge');
+  if (!badge) return;
+  const d = minimisedDock();
+  if (badge.hidden === !d) { /* unchanged */ } else badge.hidden = !d;
+  if (!d) return;
+  const title = badge.querySelector('.mini-badge-title'), toggle = badge.querySelector('[data-mb="toggle"]');
+  const tt = d.title || 'Video', tg = d.isPlaying() ? 'Pause' : 'Play';
+  if (title.textContent !== tt) title.textContent = tt;
+  if (toggle.textContent !== tg) toggle.textContent = tg;
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('#miniBadge [data-mb]');
+  if (!b) return;
+  const d = minimisedDock();
+  if (!d) return;
+  if (b.dataset.mb === 'toggle') d.command(d.isPlaying() ? 'pauseVideo' : 'playVideo');
+  else if (b.dataset.mb === 'show') d.popOut();
+  else if (b.dataset.mb === 'close') d.destroy();
+  setTimeout(updateVideoBar, 150);
+});
 setInterval(updateVideoBar, 400);
 function gddlText(level) { return level.gddl_tier != null ? fmtTier(level.gddl_tier) : '—'; }
 function enjText(level) { return level.edel_enjoyment != null ? Math.round(level.edel_enjoyment) + '%' : '—'; }
@@ -4693,7 +4854,7 @@ function placeVideoBar() {
   const stage = document.getElementById('videoStage'), bar = document.getElementById('videoBar');
   if (!stage || !bar) return;
   const used = stage.classList.contains('multi') ? 728 : Math.min(640, stage.clientWidth);
-  bar.classList.toggle('above', stage.clientWidth < used + 12 + 160);
+  bar.classList.toggle('above', stage.clientWidth < used + 12 + Math.max(190, bar.offsetWidth));
 }
 let detailLayoutQueued = false;
 function queueDetailLayout() {
@@ -5347,7 +5508,7 @@ window.aredl.onPlayerClosed((r) => { const d = [...docks].find(x => x.id === r.i
 // the app is minimised or tucked into the tray while a video plays: the video carries on in the corner
 window.aredl.onWindowAway(() => {
   if ((appSettings.videoOnLeave || 'popup') !== 'popup') return; // the corner player is only used when the setting “Move it to a corner player” is on
-  const d = [...docks].find(x => x.mode !== 'corner' && x.isPlaying());
+  const d = Pure.pickAwayDock([...docks]); // (a player closed with “keep playing” stays closed)
   if (d) d.toCorner(true);
 });
 // ...and when the app is back, a video that was on its level's page goes back to it (one that was in the corner stays there)
@@ -5358,6 +5519,37 @@ window.aredl.onWindowBack(() => {
 });
 
 let dockSeq = 0;
+// ---- A minimised player ("Close the player, keep playing") ----
+// It shrinks into the Popout button when that button is on screen; otherwise it drops down below the app (half its size) and a notice says how to bring it back.
+const MINIMISE_MS = 380; // (the same time in main.js)
+function minimiseTarget() {
+  const btn = document.querySelector('[data-popout]');
+  const scroller = document.getElementById('detailInner');
+  if (btn && scroller && btn.offsetWidth > 0) {
+    const r = btn.getBoundingClientRect(), sc = scroller.getBoundingClientRect();
+    const title = scroller.querySelector('.detail-title');
+    const top = Math.max(sc.top, title ? title.getBoundingClientRect().bottom : 0);
+    const bottom = Math.min(sc.bottom, window.innerHeight), right = Math.min(sc.right, window.innerWidth);
+    if (r.top >= top - 1 && r.bottom <= bottom + 1 && r.left >= sc.left - 1 && r.right <= right + 1) {
+      return { button: { left: r.left, top: r.top, width: r.width, height: r.height } };
+    }
+  }
+  return { down: true };
+}
+function afterMinimise(target, still = false) {
+  updateVideoBar(); // (Popout is on from now: there is a video to bring back)
+  if (target.button) {
+    setTimeout(() => {
+      const b = document.querySelector('[data-popout]');
+      if (!b) return;
+      b.classList.remove('vbar-pulse'); void b.offsetWidth; b.classList.add('vbar-pulse');
+      setTimeout(() => b.classList.remove('vbar-pulse'), 1000);
+    }, still ? 0 : MINIMISE_MS - 60);
+  } else {
+    setTimeout(() => showToast('Video minimised. It keeps playing (sound only). Use the badge below or Popout on a level’s page to bring it back.', 7000), still ? 0 : 200);
+  }
+}
+
 class VideoDock {
   constructor() {
     this.id = ++dockSeq;
@@ -5494,7 +5686,7 @@ class VideoDock {
     if (name) { // look for another video of the level
       const find = document.createElement('button');
       find.type = 'button'; find.className = 'btn btn-ghost slot-find'; find.textContent = 'Find video';
-      find.addEventListener('click', () => findVideoFor(name, find, (slot._ctx && slot._ctx.onReturn) || null));
+      find.addEventListener('click', () => findVideoFor(name, find, (slot._ctx && slot._ctx.onReturn) || null, { slot }));
       box.append(find);
     }
     slot.classList.add('err');
@@ -5518,7 +5710,13 @@ class VideoDock {
     this.userHidden = true; this.auto = false; this.manual = false; this.wantBack = 0;
     if (floatCtx && floatCtx.dock === this) floatCtx = null;
     this.mode = 'corner'; // (so hide() below isn't skipped)
-    this.hide();
+    // It animates away only when it is going to stay away (a video of its own page's slot on screen would dock straight back): into the Popout button when
+    // that is on screen, otherwise down below the app. main.js runs the move; the page adds the pulse on the button or the notice.
+    const stays = this.standalone || !this.measure(0.04);
+    const target = stays && !document.hidden ? minimiseTarget() : null;
+    const still = document.body.classList.contains('no-motion'); // Reduce motion: no glide, the player just goes
+    this.hide(target && !still ? { minimise: target } : undefined);
+    if (target) afterMinimise(target, still);
   }
   // popped out: the player window glides to the corner and goes on top of everything
   toCorner(auto = false) {
@@ -5538,12 +5736,12 @@ class VideoDock {
     if (this.slot) setSlotState(this.slot, 'live');
     this.layout();
   }
-  hide() {
+  hide(opts) {
     if (this.mode === 'hidden') return;
     this.mode = 'hidden'; this.lastKey = '';
     if (this.slot) setSlotState(this.slot, 'live');
     if (this.host === 'page') { if (this.el) this.el.classList.add('off'); this.lastKey = ''; return; }
-    window.aredl.playerPlace({ id: this.id, mode: 'hidden' });
+    window.aredl.playerPlace({ id: this.id, mode: 'hidden', minimise: opts && opts.minimise ? opts.minimise : undefined });
   }
 
   // where the video goes over its page's slot (with how much of it is out of view), or null when too little of the slot is showing
@@ -5963,10 +6161,8 @@ function recordVideo(r) {
   const tw = findTwitchUrl(r); if (tw) return { kind: 'twitch', url: tw };
   return null;
 }
-// the play button of a record: a menu with the two ways to watch it
-function recordVideoMenu(btn, r) {
-  const v = recordVideo(r);
-  if (!v) return;
+// The play button of a record (and of a completion on a profile): a menu with the two ways to watch it. `v` is { kind, url } (recordVideo).
+function videoMenu(btn, v, title) {
   let play = null;
   if (v.kind === 'youtube') { const vid = youtubeThumbId(v.url); if (vid) play = { vid }; }
   else if (v.kind === 'medal') { const medal = medalParts(v.url); if (medal) play = { medal }; }
@@ -5974,8 +6170,12 @@ function recordVideoMenu(btn, r) {
   const rc = btn.getBoundingClientRect();
   showContextMenu(rc.left, rc.bottom + 4, [
     { label: 'Open in browser', onClick: () => window.open(v.url, '_blank', 'noopener,noreferrer') },
-    { label: 'Play in miniplayer', disabled: !play, onClick: () => { const nav = currentNavSnapshot(); miniPlay({ ...play, title: recordName(r), returnTo: () => restoreNav(nav) }); } },
+    { label: 'Play in miniplayer', disabled: !play, onClick: () => { const nav = currentNavSnapshot(); miniPlay({ ...play, title, returnTo: () => restoreNav(nav) }); } },
   ]);
+}
+function recordVideoMenu(btn, r) {
+  const v = recordVideo(r);
+  if (v) videoMenu(btn, v, recordName(r));
 }
 
 $('#recordsList').addEventListener('click', (e) => {
@@ -6730,9 +6930,16 @@ function completedBannerHtml(l, kind = 'completed') {
     play = `<button type="button" class="c-play" data-play-submission="${l.level_id}" title="Open your submission" aria-label="Open your submission">${YT_PLAY_ICON}</button>`;
   } else {
     const video = state.profileRecordVideos && state.profileRecordVideos.get(String(l.level_id));
-    play = video
-      ? `<a class="c-play" href="${escapeHtml(video)}" target="_blank" rel="noopener" title="Watch their completion in your browser" aria-label="Watch their completion" onclick="event.stopPropagation()">${YT_PLAY_ICON}</a>`
-      : `<div class="c-play c-play-none" title="No completion video available" onclick="event.stopPropagation()">${YT_PLAY_ICON}</div>`;
+    const site = video ? recordVideo({ video_url: video }) : null; // YouTube, Medal or Twitch, from the link
+    if (site) {
+      // the same two ways to watch as in the Records list, with the site's own mark
+      play = `<button type="button" class="c-play c-video" data-profile-video="${l.level_id}" data-tip="Watch their completion on ${RECORD_SITES[site.kind]}" aria-label="Watch their completion on ${RECORD_SITES[site.kind]}" aria-haspopup="menu">${RECORD_ICONS[site.kind]}</button>`;
+    } else if (video) {
+      // a link to a site the app does not know: it can only open in the browser
+      play = `<a class="c-play c-open" href="${escapeHtml(video)}" target="_blank" rel="noopener" title="Watch their completion in your browser" aria-label="Watch their completion" onclick="event.stopPropagation()">${OPEN_ICON}</a>`;
+    } else {
+      play = `<div class="c-play c-play-none" title="No completion video available" onclick="event.stopPropagation()">${YT_PLAY_ICON}</div>`;
+    }
   }
   return `<div class="completed-banner" id="cbanner-${l.level_id}" data-jump="${l.level_id}">
     <span class="c-rank">${l.position != null ? '#' + l.position : (l.status || 'Legacy')}</span>
@@ -6781,6 +6988,16 @@ async function jumpToSubmission(levelId) {
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+document.addEventListener('click', (e) => {
+  const vb = e.target.closest('[data-profile-video]');
+  if (!vb) return;
+  e.stopPropagation();
+  const url = state.profileRecordVideos && state.profileRecordVideos.get(String(vb.dataset.profileVideo));
+  const v = url ? recordVideo({ video_url: url }) : null;
+  if (!v) return;
+  const level = anyLevel(vb.dataset.profileVideo);
+  videoMenu(vb, v, level ? level.name : 'Completion');
+});
 document.addEventListener('click', (e) => {
   const playBtn = e.target.closest('[data-play-submission]');
   if (!playBtn) return;

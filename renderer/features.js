@@ -55,6 +55,21 @@
   }
   fx.closeModal = () => { if (current) current.close(); };
   fx.openModal = openModal;
+  // A question with two buttons: resolves true for the confirming one, false for Cancel, Esc, the X or a click outside.
+  fx.confirm = ({ title, body, confirmLabel = 'OK', danger = false }) => new Promise((resolve) => {
+    let answered = false;
+    const done = (v) => { if (!answered) { answered = true; resolve(v); } };
+    const m = openModal({ title, onClose: () => done(false) });
+    const p = el('p', 'confirm-text', body);
+    const actions = el('div', 'confirm-actions');
+    const no = el('button', 'btn btn-ghost', 'Cancel'); no.type = 'button';
+    const yes = el('button', 'btn' + (danger ? ' danger' : ''), confirmLabel); yes.type = 'button';
+    no.addEventListener('click', () => m.close());
+    yes.addEventListener('click', () => { done(true); m.close(); });
+    actions.append(no, yes);
+    m.body.append(p, actions);
+    no.focus();
+  });
 
   // ---- a really big change is about to be saved to Google Drive by the timer: ask first ----------------------------
   async function askBigChange({ id, changes }) {
@@ -293,6 +308,7 @@
     const tabs = [...document.querySelectorAll('.nav-btn[data-tab]')].map(b => ({ id: b.dataset.tab, label: (b.textContent || '').trim() })).filter(t => t.label);
     const items = tabs.map(t => ({ kind: 'Go to', label: t.label, hint: `Opens the ${t.label} tab`, keys: `open ${t.label} tab`, run: () => showTab(t.id) }));
     items.push(
+      { kind: 'Action', label: `API responses: ${appSettings.showRaw ? 'on' : 'off'}`, hint: `Click to turn the raw API response boxes ${appSettings.showRaw ? 'off' : 'on'}`, keys: 'show hide toggle turn on off raw api responses json debug developer', run: () => { const on = !appSettings.showRaw; setSetting('showRaw', on); applyRawVisibility(); showToast(on ? 'API responses are shown' : 'API responses are hidden'); } },
       { kind: 'Action', label: 'Pick a level', hint: 'Rolls a random level to play, using your filters', keys: 'pick a random level to play dice roll next what should i play', run: () => fx.openPicker() },
       { kind: 'Action', label: 'Points what-if', hint: 'Opens the calculator for points and rank after beating a level', keys: 'open the points what-if calculator rank points calculator if', run: () => fx.openWhatIf() },
       { kind: 'Action', label: 'Personal list stats', hint: 'Shows charts and the yearly recap of the personal list', keys: 'show your personal list stats statistics charts recap', run: () => { showTab('personal'); fx.showStats(true); } },
@@ -357,8 +373,6 @@
     try { let ok = cap(25); (typeof submissionsData !== 'undefined' ? submissionsData : []).forEach(it => { const text = flat(it); if (norm(text).includes(q) && ok()) add('Submission', subLevelName(it) || 'A level', text, () => { showTab('submissions'); const id = subLevelId(it); if (id != null) jumpToSubmission(id); }, 32, `sub:${subKey(it)}`, `Opens this submission in Submissions${it && it.status ? ' · ' + String(it.status) : ''}`); }); } catch { /* none */ }
     try { let ok = cap(25); personalList.forEach((e, i) => { const r = plResolve(e), text = `${r.name} ${flat(e)}`; if (norm(text).includes(q) && ok()) add('Personal', r.name || 'Level', text, () => { showTab('personal'); fx.showStats(false); setTimeout(() => plOpen(e), 150); }, 32, `pl:${i}`, `Opens this entry to edit · Personal list · ${plRunText(e)}`); }); } catch { /* none */ }
     try { let ok = cap(25); notifAll.forEach((n, i) => { const text = flat(n); if (norm(text).includes(q) && ok()) add('Notification', String(n.title || n.message || n.text || n.type || 'Notification').replace(/\s+/g, ' ').slice(0, 60), text, () => showTab('notifications'), 30, `n:${i}`, 'Opens the Notifications tab'); }); } catch { /* none */ }
-    try { let ok = cap(25); changelogEntries.forEach((c, i) => { const text = flat(c); if (norm(text).includes(q) && ok()) add('List changelog', String(describeChange(c, '')).replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').slice(0, 60) || 'Changelog entry', text, () => showTab('changelog'), 28, `cl:${i}`, 'Opens the Demon List changelog'); }); } catch { /* none */ }
-    try { let ok = cap(25); APP_RELEASES.forEach(r => r.items.forEach(([, t, ttl], i) => { if (norm(`${r.title} ${ttl || ''} ${t}`).includes(q) && ok()) add('App changelog', ttl || r.title, `${r.title}. ${ttl || ''} ${t}`, () => { showTab('settings'); setTimeout(() => $('#whatsNewBtn').click(), 250); }, 26, `ac:${r.version}:${i}`, `Opens What’s new · app changelog for version ${r.version}`); })); } catch { /* none */ }
     try { let ok = cap(25); state.favourites.forEach(f => { const text = flat(f); if (norm(text).includes(q) && ok()) add('Favourite', f.name || String(f.level_id), text, () => { fx.view = null; showTab('favourites'); renderFavourites(); }, 33, `fav:${f.level_id}`, 'Opens the Favourites tab'); }); } catch { /* none */ }
     try { let ok = cap(25); state.following.concat(followNotifs || []).forEach((f, i) => { const text = flat(f); if (norm(text).includes(q) && ok()) add('Followed', f.name || f.level_name || String(f.level_id), text, () => showTab('followed'), 28, `fo:${f.mode || ''}:${f.level_id != null ? f.level_id : i}`, 'Opens the Followed levels tab'); }); } catch { /* none */ }
     try { let ok = cap(25); (fx.lists || []).forEach(l => l.items.forEach(it => { if (norm(it.name).includes(q) && ok()) add('List item', it.name, `${it.name} in ${l.name}`, () => fx.openList(l.id), 32, `li:${l.id}:${it.level_id}`, `Opens the list ${l.name}`); })); } catch { /* none */ }
@@ -381,13 +395,12 @@
       run('packs', () => (window.prefetchPacks ? window.prefetchPacks() : null)),
       state.signedIn ? run('notifications', prefetchNotifications) : null,
       state.signedIn && !state.submissionsLoaded ? run('submissions', loadSubmissions) : null,
-      !state.changelogLoaded ? run('changelog', () => loadChangelog(true)) : null,
     ].filter(Boolean));
   }
   fx.prepareSearch = prepareSearch;
   { const soon = () => setTimeout(() => prepareSearch(), 3000); if (window.appBooted) soon(); else window.addEventListener('aredl:ready', soon, { once: true }); }
   // After a result that opens a page of content is chosen, the page is searched for the text that matched: it is scrolled to and the spot is outlined for a moment.
-  const FLASH_KINDS = new Set(['Submission', 'Notification', 'List changelog', 'Favourite', 'Followed', 'List item', 'Level']);
+  const FLASH_KINDS = new Set(['Submission', 'Notification', 'Favourite', 'Followed', 'List item', 'Level']);
   const FLASH_ROWS = '.submission-card, .notif-item, .change-entry, .fav-card, .completed-banner, .list-row, .pack-card, .pack-banner';
   function flashFound(query) {
     const qn = norm(query).trim();
@@ -457,6 +470,20 @@
     prepareSearch(() => { if (m.overlay.isConnected) refresh(true); }); // whatever is not loaded yet arrives while the palette is open
   }
   fx.openPalette = openPalette;
+  // The palette in its own window (the global key; main.js): this page keeps the data. The window asks for the rows of a query and says which one was chosen.
+  let remoteItems = [];
+  fx.remoteSearch = (query) => {
+    prepareSearch();
+    remoteItems = paletteSearch(String(query || '').slice(0, 200)).slice(0, 40);
+    return remoteItems.map((it, i) => ({ i, kind: it.kind, label: it.label, hint: it.hint || '' }));
+  };
+  fx.remoteRun = (i, typed) => {
+    const it = remoteItems[i];
+    if (!it) return false;
+    try { it.run(); } catch (err) { showToast(`That didn't work: ${errMsg(err)}`); return false; }
+    if (FLASH_KINDS.has(it.kind)) flashFound(String(typed || ''));
+    return true;
+  };
   // ---- the key that opens the palette (Settings > Command palette); stored as e.g. "`" or "Mod+k" (Mod = Ctrl, or Cmd on a Mac)
   // ---- highlighting text offers “Search in command palette” just underneath it ----
   (function selectionSearch() {
@@ -524,6 +551,38 @@
     reset.addEventListener('click', () => { setSetting('paletteKey', DEFAULT_PALETTE_KEY); show(); });
     show();
   }
+
+  // The key that opens the command palette from anywhere, also while the app is in the background: separate from the key above (that one only works inside the app).
+  // Settings globalPaletteOn / globalPaletteKey; main.js registers it with the system.
+  const DEFAULT_GLOBAL_KEY = 'Mod+Shift+k';
+  const globalKey = () => (typeof appSettings.globalPaletteKey === 'string' && appSettings.globalPaletteKey ? appSettings.globalPaletteKey : DEFAULT_GLOBAL_KEY);
+  async function applyGlobalShortcut() {
+    try { const r = await window.aredl.applyGlobalShortcut(); if (r && r.ok === false) showToast(r.error || 'The global key could not be set', 4500); }
+    catch { /* main.js could not be reached */ }
+  }
+  function wireGlobalKey() {
+    const on = $('#globalPaletteOn'), btn = $('#globalKeyBtn'), txt = $('#globalKeyText'), reset = $('#globalKeyReset'), line = $('#globalKeyLine');
+    if (!on || !btn) return;
+    const note = line.previousElementSibling && line.previousElementSibling.querySelector('small');
+    if (isMac && note) note.textContent = 'With the separate key below, AREDL Desktop comes forward with its command palette while it is in the background, minimised or hidden. The key above only works inside the app.';
+    const show = () => { txt.textContent = keyLabel(globalKey()); reset.hidden = globalKey() === DEFAULT_GLOBAL_KEY; on.checked = appSettings.globalPaletteOn === true; line.classList.toggle('is-off', !on.checked); };
+    let listening = false;
+    const stop = () => { listening = false; capturing = false; btn.classList.remove('listening'); show(); document.removeEventListener('keydown', onKey, true); };
+    function onKey(e) {
+      e.preventDefault(); e.stopPropagation();
+      if (e.key === 'Escape') { stop(); return; }
+      if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+      const spec = [e.ctrlKey || e.metaKey ? 'Mod+' : '', e.altKey ? 'Alt+' : '', e.shiftKey ? 'Shift+' : ''].join('') + (e.key.length === 1 ? e.key.toLowerCase() : e.key);
+      if (!Pure.toAccelerator(spec)) { showToast('The global key needs Ctrl / Cmd or Alt, and a letter, number or function key'); return; }
+      setSetting('globalPaletteKey', spec); stop(); applyGlobalShortcut(); showToast(`Global key: ${keyLabel(spec)}`);
+    }
+    btn.addEventListener('click', () => { if (listening) { stop(); return; } listening = true; capturing = true; btn.classList.add('listening'); txt.textContent = 'Press a key…'; document.addEventListener('keydown', onKey, true); });
+    reset.addEventListener('click', () => { setSetting('globalPaletteKey', DEFAULT_GLOBAL_KEY); show(); applyGlobalShortcut(); });
+    on.addEventListener('change', () => { setSetting('globalPaletteOn', on.checked); show(); applyGlobalShortcut(); });
+    show();
+  }
+  // main.js says the global key was pressed: the palette opens (or closes) over whatever the app was showing
+  if (window.aredl && window.aredl.onGlobalPalette) window.aredl.onGlobalPalette(() => { if (fx.stopIdle) fx.stopIdle(); openPalette(); });
 
   // ==========================================================================
   // Pick a level for me
@@ -1127,7 +1186,7 @@
     return `${known} of ${ids.length} song names are known. “Look up all song names” finds the rest, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.`;
   }
   function wireSongSettings() {
-    const toggle = $('#showSongNames'), bulk = $('#songBulkBtn'), stop = $('#songBulkStopBtn'), info = $('#songBulkInfo');
+    const toggle = $('#showSongNames'), bulk = $('#songBulkBtn'), stop = $('#songBulkStopBtn'), info = $('#songBulkInfo'), forget = $('#songForgetBtn');
     toggle.checked = appSettings.showSongNames !== false;
     toggle.addEventListener('change', () => { setSetting('showSongNames', toggle.checked); songVersion++; rerenderSongViews(); });
     const eta = (p) => {
@@ -1145,10 +1204,27 @@
       if (!res.ok) { info.textContent = res.error || 'Could not start.'; bulk.disabled = false; bulk.textContent = 'Look up all song names'; return; }
       if (!res.total) { info.textContent = `All ${ids.length} song names are already known.`; bulk.disabled = false; bulk.textContent = 'Look up all song names'; }
     });
+    // forget every saved song name (they are looked up again when needed), after a question
+    forget.addEventListener('click', async () => {
+      let count = 0;
+      try { count = Object.keys(await window.aredl.getSongCache()).length; } catch { count = 0; }
+      if (!count) { showToast('No song names are saved'); return; }
+      const ok = await fx.confirm({
+        title: 'Forget all song names?',
+        body: `The ${count.toLocaleString()} song name${count === 1 ? '' : 's'} saved on this computer will be deleted. Each one is looked up again when it is needed, or all at once with “Look up all song names”.`,
+        confirmLabel: 'Forget all', danger: true,
+      });
+      if (!ok) return;
+      const res = await window.aredl.songForgetAll().catch(err => ({ ok: false, error: errMsg(err) }));
+      if (!res || !res.ok) { showToast((res && res.error) || 'Could not forget the song names'); return; }
+      await refreshSongCache(); songVersion++; rerenderSongViews();
+      info.textContent = `Forgot ${res.count.toLocaleString()} song name${res.count === 1 ? '' : 's'}.`;
+      showToast(`Forgot ${res.count.toLocaleString()} song name${res.count === 1 ? '' : 's'}`);
+    });
     stop.addEventListener('click', () => { stop.disabled = true; stop.textContent = 'Stopping…'; info.textContent = 'Stopping after the song being looked up…'; window.aredl.songBulkStop(); });
     let lastRefresh = 0;
     window.aredl.onSongBulkProgress(async (p) => {
-      bulk.hidden = p.running; stop.hidden = !p.running;
+      bulk.hidden = p.running; forget.hidden = p.running; stop.hidden = !p.running;
       if (p.running) { stop.disabled = !!p.stop; stop.textContent = p.stop ? 'Stopping…' : 'Stop'; }
       if (!p.running) { bulk.disabled = false; bulk.textContent = 'Look up all song names'; }
       if (p.running && p.stop) { info.textContent = 'Stopping after the song being looked up…'; }
@@ -1458,7 +1534,7 @@
     $('#plStatsBtn').addEventListener('click', () => fx.showStats());
     $('#plWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
     $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
-    wireEdelInputs(); wireSongSettings(); wireSync(); wirePaletteKey();
+    wireEdelInputs(); wireSongSettings(); wireSync(); wirePaletteKey(); wireGlobalKey();
     await refreshSongCache(); rerenderSongViews();
     fx.renderListBar();
   }
@@ -1612,7 +1688,7 @@
     if (!preview && Date.now() - lastActive < idleMs()) return;
     if (preview) graceUntil = Date.now() + 1500; // used again while the first picture was being found
     running = true; el.hidden = false; void el.offsetWidth; el.classList.add('on');
-    window.aredl.idleFullscreen(true).catch(() => {}); // the whole screen, title bar included
+    window.aredl.idleFullscreen(true).then((ok) => { if (ok === false) stop(); }).catch(() => {}); // the whole screen, title bar included (not when the app is not in front: then it stops again)
     wakeCursor();
     front = 0; show(layers[0], first.src); caption(0, first.level); caps[0].classList.add('show');
     let next = pickPicture();
@@ -1632,11 +1708,13 @@
     }
   }
   setInterval(() => {
-    if (running || starting || !enabled() || document.hidden) return;
+    if (running || starting || !enabled() || document.hidden || !document.hasFocus()) return; // only while the app is the one in use: it takes the whole screen
     if (Date.now() - lastActive < idleMs() || videoPlaying()) return;
     start();
   }, 1000);
 
+  window.addEventListener('blur', () => { if (running) stop(); }); // the person went to another app: the screen is theirs again
+  fx.stopIdle = () => { lastActive = Date.now(); stop(); };
   const pv = document.getElementById('idlePreviewBtn');
   if (pv) pv.addEventListener('click', () => { if (!running && !starting) start(true); });
   const on = document.getElementById('idleOnToggle'), secs = document.getElementById('idleSecsSelect');

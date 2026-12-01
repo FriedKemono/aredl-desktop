@@ -17,6 +17,10 @@
   .video-dock.mini { background-clip: padding-box; }
   .video-dock.mini.gliding { transform: var(--glide) !important; transform-origin: 0 0; will-change: transform; }
   .video-dock.mini.gliding.run { transform: none !important; transition: transform var(--glide-ms, 300ms) cubic-bezier(.22, .9, .25, 1), box-shadow var(--glide-ms, 300ms) ease !important; }
+  /* a minimised player: the controls, grips and the video go at once; the box with the video's picture is what moves */
+  .video-dock.mini.ghost { pointer-events: none !important; }
+  .video-dock.mini.ghost > * { visibility: hidden !important; }
+  .video-dock.mini.gliding.fade.run { opacity: 0; transition: transform var(--glide-ms, 300ms) cubic-bezier(.4, 0, .2, 1), box-shadow var(--glide-ms, 300ms) ease, opacity calc(var(--glide-ms, 300ms) * .55) ease-in calc(var(--glide-ms, 300ms) * .45) !important; }
   /* a video partly scrolled out of view glides whole, with the hidden part covered by a clip that opens or closes during the move */
   .video-dock.mini.gliding.clip-glide { clip-path: var(--glide-clip-from); }
   .video-dock.mini.gliding.clip-glide.run { clip-path: var(--glide-clip-to); transition: transform var(--glide-ms, 300ms) cubic-bezier(.22, .9, .25, 1), clip-path var(--glide-ms, 300ms) cubic-bezier(.22, .9, .25, 1), box-shadow var(--glide-ms, 300ms) ease !important; }
