@@ -19,3 +19,7 @@ Rules that apply everywhere:
 4. **No request that isn't needed.** Cache, derive from data already loaded, and load only what is on screen. See `04-data.md`.
 5. **Neutral wording.** Descriptions and changelog text state facts. They never mention what a person wanted or asked for.
 6. **Every update needs a version bump and a changelog entry.** See `01-project.md`.
+7. **New settings are synced** (`SPEC` in `settings-transfer.js`) unless they only make sense on one computer. See `04-data.md`.
+8. **Every outside request is shown in Settings › Request log**, including YouTube searches and any other web lookups (`miscFetch` / `logPic`). See `03-patterns.md`.
+9. **Everything new on a level page has its transition.** Each new element of the level panel (single level or range) carries `data-fx` and `data-fx-key`, and every place that changes it goes through `morphPanel()`. See “Level page transitions” in `03-patterns.md`.
+10. **Read this folder first.** Start with this file, then the one for the kind of change (design → `02-design-system.md`).

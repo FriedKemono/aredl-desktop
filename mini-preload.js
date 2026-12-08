@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('aredlMini', {
   ready: () => ipcRenderer.send('mini:ready'),
   onGlide: (cb) => ipcRenderer.on('mini:glide', (_e, g) => cb(g)),
   placed: () => ipcRenderer.send('mini:placed'),
+  revealed: () => ipcRenderer.send('mini:revealed'),
   onGlideGo: (cb) => ipcRenderer.on('mini:glideGo', () => cb()),
   glideDone: () => ipcRenderer.send('mini:glideDone'),
 });

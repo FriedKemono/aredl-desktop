@@ -431,10 +431,17 @@
         <h3>Theme</h3>
         <p class="dim">Pick a colour scheme. Glass and Adaptive Glass are see-through; Adaptive Glass also takes its colours from the level you're looking at.</p>
         <div id="themePicker" class="theme-picker"></div>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Match the system</strong><small>Uses the Light theme while the computer is in light mode, and the theme picked above while it is in dark mode.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="themeAuto"> Match the system</label>
+          </div>
+        </div>
       </div>
       <div class="settings-card">
         <h3>Appearance</h3>
         <div class="setting-lines">
+          <div class="setting-sep"><span>Colour</span></div>
           <div class="setting-line">
             <div class="setting-label"><strong>Accent colour</strong><small>Replaces the theme's highlight colour. (Adaptive Glass picks its own from the backdrop.)</small></div>
             <div class="color-wrap">
@@ -442,9 +449,14 @@
               <button class="btn btn-ghost small-btn" id="accentReset">Reset</button>
             </div>
           </div>
+          <div class="setting-sep"><span>Size and shape</span></div>
           <div class="setting-line slider-line">
             <div class="setting-label"><strong>Corner roundness</strong><small>How rounded cards and panels are.</small></div>
             <div class="slider-wrap"><input type="range" id="radiusSlider" min="4" max="28" step="1" data-suffix="px" data-default="14"><output id="radiusOut"></output></div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Interface size</strong><small>How large everything in the window is. Ctrl or Cmd with + and − does the same, and 0 sets it back to 100%.</small></div>
+            <div class="slider-wrap"><input type="range" id="uiScaleSlider" min="70" max="160" step="5" data-suffix="%" data-default="100"><output id="uiScaleOut"></output></div>
           </div>
           <div class="setting-line">
             <div class="setting-label"><strong>List density</strong><small>How tall the rows in the Demon List are.</small></div>
@@ -453,6 +465,7 @@
               <option value="compact">Compact</option>
             </select>
           </div>
+          <div class="setting-sep"><span>Motion and performance</span></div>
           <div class="setting-line">
             <div class="setting-label"><strong>Motion</strong><small>Turns off page, menu and background animations.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="reduceMotion"> Reduce animations</label>
@@ -463,6 +476,11 @@
               <option value="standard">Standard</option>
               <option value="lite">Lite</option>
             </select>
+          </div>
+          <div class="setting-sep"><span>Indicators</span></div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Status bar</strong><small>A small bar that pops up at the bottom of the window while something runs in the background: downloads, a song name lookup, a Google Drive sync, and a minimised or paused video.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="statusDockToggle"> Show the status bar</label>
           </div>
         </div>
       </div>
@@ -495,45 +513,7 @@
       <div class="settings-card">
         <h3>Background</h3>
         <div class="setting-lines">
-          <div class="setting-line slider-line">
-            <div class="setting-label"><strong>Background blur</strong><small>How blurred the level backdrop is. The mark on the slider is the default (60, or 54 on the Glass themes); Reset puts it back.</small></div>
-            <div class="slider-wrap">
-              <input type="range" id="bgBlurSlider" min="0" max="140" step="1" data-suffix="px" data-default="60">
-              <output id="bgBlurOut"></output>
-              <button class="btn btn-ghost small-btn" id="bgBlurReset">Reset</button>
-            </div>
-          </div>
-          <div class="setting-line slider-line">
-            <div class="setting-label"><strong>Background brightness</strong><small>How bright the backdrop is behind everything. The mark is the default (32, or 50 on the Glass themes).</small></div>
-            <div class="slider-wrap">
-              <input type="range" id="bgBrightSlider" min="5" max="100" step="1" data-suffix="%" data-default="32">
-              <output id="bgBrightOut"></output>
-              <button class="btn btn-ghost small-btn" id="bgBrightReset">Reset</button>
-            </div>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Level picture</strong><small>The picture the backdrop and the profile banners use for each level. AREDL’s is the picture AREDL shows for the level; YouTube’s is a frame from its video. “My own file” puts one image, GIF or video behind everything. A single level can be switched by right-clicking it.</small></div>
-            <select id="bgSourceSelect">
-              <option value="youtube">YouTube thumbnail</option>
-              <option value="aredl">AREDL picture</option>
-              <option value="custom">My own file</option>
-            </select>
-          </div>
-          <div class="setting-line" id="bgCustomLine" hidden>
-            <div class="setting-label"><strong>Backdrop file</strong><small id="bgCustomName">No file chosen. Images, GIFs and videos work; videos play silently on a loop. The shader still takes its colours from it. A file of 8 MB or less is included in Google Drive sync.</small></div>
-            <div class="toggle-stack">
-              <button class="btn btn-ghost small-btn" id="bgCustomPick">Choose file…</button>
-              <button class="btn btn-ghost small-btn" id="bgCustomClear" hidden>Remove file</button>
-            </div>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Pictures in the Demon List</strong><small>Shows AREDL’s picture of each level behind its row in the list. Only the rows on screen load a picture, and a level AREDL has no picture for keeps its plain row.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="listThumbsToggle"> Show level pictures in the list</label>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Picture overwrites</strong><small id="thumbOverrideNote">Levels set to a different picture than the one chosen above.</small></div>
-            <button class="btn btn-ghost small-btn" id="thumbOverridesBtn">Manage…</button>
-          </div>
+          <div class="setting-sep"><span>Backdrop</span></div>
           <div class="setting-line">
             <div class="setting-label"><strong>Backdrop style</strong><small id="bgStyleNote">Image is a blurred picture of the level you last looked at. Shader turns that picture’s colours into soft floating bubbles.</small></div>
             <select id="bgStyleSelect">
@@ -566,6 +546,47 @@
               <label class="checkbox-wrap"><input type="checkbox" id="bgDrift"> Let it drift slowly</label>
             </div>
           </div>
+          <div class="setting-sep"><span>Blur and brightness</span></div>
+          <div class="setting-line slider-line">
+            <div class="setting-label"><strong>Background blur</strong><small>How blurred the level backdrop is. The mark on the slider is the default (60, or 54 on the Glass themes); Reset puts it back.</small></div>
+            <div class="slider-wrap">
+              <input type="range" id="bgBlurSlider" min="0" max="140" step="1" data-suffix="px" data-default="60">
+              <output id="bgBlurOut"></output>
+              <button class="btn btn-ghost small-btn" id="bgBlurReset">Reset</button>
+            </div>
+          </div>
+          <div class="setting-line slider-line">
+            <div class="setting-label"><strong>Background brightness</strong><small>How bright the backdrop is behind everything. The mark is the default (32, or 50 on the Glass themes).</small></div>
+            <div class="slider-wrap">
+              <input type="range" id="bgBrightSlider" min="5" max="100" step="1" data-suffix="%" data-default="32">
+              <output id="bgBrightOut"></output>
+              <button class="btn btn-ghost small-btn" id="bgBrightReset">Reset</button>
+            </div>
+          </div>
+          <div class="setting-sep"><span>Pictures</span></div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Level picture</strong><small>The picture the backdrop and the profile banners use for each level. AREDL’s is the picture AREDL shows for the level; YouTube’s is a frame from its video. “My own file” puts one image, GIF or video behind everything. A single level can be switched by right-clicking it.</small></div>
+            <select id="bgSourceSelect">
+              <option value="youtube">YouTube thumbnail</option>
+              <option value="aredl">AREDL picture</option>
+              <option value="custom">My own file</option>
+            </select>
+          </div>
+          <div class="setting-line" id="bgCustomLine" hidden>
+            <div class="setting-label"><strong>Backdrop file</strong><small id="bgCustomName">No file chosen. Images, GIFs and videos work; videos play silently on a loop. The shader still takes its colours from it. A file of 8 MB or less is included in Google Drive sync.</small></div>
+            <div class="toggle-stack">
+              <button class="btn btn-ghost small-btn" id="bgCustomPick">Choose file…</button>
+              <button class="btn btn-ghost small-btn" id="bgCustomClear" hidden>Remove file</button>
+            </div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Pictures in the Demon List</strong><small>Shows AREDL’s picture of each level behind its row in the list. Only the rows on screen load a picture, and a level AREDL has no picture for keeps its plain row.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="listThumbsToggle"> Show level pictures in the list</label>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Picture overwrites</strong><small id="thumbOverrideNote">Levels set to a different picture than the one chosen above.</small></div>
+            <button class="btn btn-ghost small-btn" id="thumbOverridesBtn">Manage…</button>
+          </div>
         </div>
       </div>
       <div class="settings-card">
@@ -579,6 +600,10 @@
               <option value="pause">Pause it</option>
               <option value="stop">Stop it</option>
             </select>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Media keys</strong><small>While a video is closed with keep playing, the play/pause, next and previous keys control it (next and previous move through the results of Find Video). The rest of the time the keys stay with other apps.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="mediaKeys"> Media keys</label>
           </div>
         </div>
       </div>
@@ -711,6 +736,7 @@
       <div class="settings-card" id="paletteCard">
         <h3>Command palette</h3>
         <div class="setting-lines">
+          <div class="setting-sep"><span>In the app</span></div>
           <div class="setting-line">
             <div class="setting-label"><strong>Open with</strong><small>The key that opens the command palette (search for levels, players, settings, lists, notifications and more). A plain key works whenever a text box is not focused; add Ctrl / Cmd, Alt or Shift for a shortcut that works anywhere.</small></div>
             <div class="keybind-row">
@@ -718,6 +744,7 @@
               <button class="btn btn-ghost small-btn" id="paletteKeyReset" type="button">Reset</button>
             </div>
           </div>
+          <div class="setting-sep"><span>From anywhere</span></div>
           <div class="setting-line">
             <div class="setting-label"><strong>Open from anywhere</strong><small>With the separate key below, the command palette opens in its own small window on the screen in use while AREDL Desktop is in the background, minimised or hidden. The app only comes forward once a result is chosen. The key above only works inside the app.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="globalPaletteOn"> Open from anywhere</label>
@@ -732,6 +759,82 @@
         </div>
       </div>
 
+      <div class="settings-card">
+        <h3>Level buttons</h3>
+        <p class="dim">The buttons beside a level’s name. Click one to show or hide it everywhere (the level panel, level ranges and the Favourites and Followed cards); clicking here does not use the button. Highlighted buttons are shown.</p>
+        <div id="toolPicker" class="tool-picker"></div>
+      </div>
+      <div class="settings-card">
+        <h3>GD level details</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Show GD level details</strong><small>Shows a level’s length, object count, downloads, likes, coins, game version, rate type and in-game description under its facts, in the level panel and the level range. The details come from the game server, one request for each level that is opened. While this is off, nothing is requested.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="gdDetailsToggle"> Show GD level details</label>
+          </div>
+        </div>
+      </div>
+      <div class="settings-card">
+        <h3>Extended level info</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Show extended level info</strong><small>Adds the level’s creator, stars, the level it was copied from, when it was uploaded and last updated, and its editor time to the GD level details card, in the level panel and the level range. It comes from the same game server request, so nothing more is asked. It needs GD level details to be on.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="gdExtendedToggle"> Show extended level info</label>
+          </div>
+        </div>
+      </div>
+      <h3 class="settings-section">Data loading</h3>
+      <div class="settings-card wide">
+        <h3>Level data</h3>
+        <div class="setting-lines">
+          <div class="setting-cols">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Keep level data</strong><small>Saves what is loaded for a level (details, creators, history, packs, custom copies, records and the game server’s details) on this computer, so the next time it opens at once. Only what is not saved yet is asked for, and every request that is made is still listed in the request log. “Reload” in the Refresh window asks again for the selected level.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="levelCacheToggle"> Keep level data</label>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Keep it for</strong><small>After this long a saved answer is asked for again the next time that level is opened. If asking fails, the saved one is used.</small></div>
+            <select id="levelCacheDays">
+              <option value="1">1 day</option>
+              <option value="7">7 days</option>
+              <option value="30">30 days</option>
+              <option value="0">Until it is reloaded</option>
+            </select>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Saved level data</strong><small id="levelCacheInfo">Counting…</small></div>
+            <button class="btn btn-ghost small-btn" id="levelCacheClear">Clear</button>
+          </div>
+          </div>
+          <div class="setting-line line-stack">
+            <div class="setting-label"><strong>Download all level data</strong><small>Asks for the chosen data for every level in both lists, one level at a time and slowly, and saves it. Levels that are already saved are skipped. Records can be many requests for one level, so they are off unless you turn them on.</small></div>
+            <div class="level-dl">
+              <div class="transfer-checks" id="levelDlKinds"></div>
+              <div class="level-dl-run">
+                <button class="btn small-btn" id="levelDlStart">Download now</button>
+                <button class="btn btn-ghost small-btn" id="levelDlStop" hidden>Stop</button>
+                <span class="fx-hint" id="levelDlStatus"></span>
+              </div>
+            </div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Download automatically</strong><small>Starts the download in the background a few seconds after the app opens, for the data chosen above. Only what is missing or too old is asked for.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="levelDlAuto"> Download automatically</label>
+          </div>
+        </div>
+      </div>
+      <div class="settings-card wide">
+        <h3>Song name lookup</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Look up the rest</strong><small id="songBulkInfo">Finds the names of all songs on the lists, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.</small></div>
+            <div class="transfer-btns">
+              <button class="btn btn-ghost small-btn" id="songBulkBtn">Look up all song names</button>
+              <button class="btn btn-ghost small-btn danger" id="songForgetBtn" data-tip="Delete every saved song name">Forget all song names</button>
+              <button class="btn btn-ghost small-btn" id="songBulkStopBtn" hidden>Stop</button>
+            </div>
+          </div>
+        </div>
+      </div>
       <h3 class="settings-section">Backup</h3>
       <div class="settings-card wide">
         <h3>Export &amp; import</h3>
@@ -794,6 +897,7 @@
             </div>
           </div>
           <div class="setting-sep" id="syncTimingSep" hidden><span>Automatic timing</span></div>
+          <div class="setting-cols">
           <div class="setting-line" id="syncSaveLine" hidden>
             <div class="setting-label"><strong>Save to Google Drive</strong><small>How long the app waits between saving your changes to the folder. Nothing is sent when nothing has changed. The app also saves once when it closes.</small></div>
             <select id="syncSaveSelect">
@@ -827,6 +931,7 @@
           <div class="setting-line" id="syncTimerLine" hidden>
             <div class="setting-label"><strong>Timers</strong><small id="syncTimerText">…</small></div>
           </div>
+          </div>
           <div class="setting-line" id="syncResultLine" hidden>
             <div class="transfer-result" id="syncResult" role="status" aria-live="polite"></div>
           </div>
@@ -836,16 +941,8 @@
         <h3>Song names</h3>
         <div class="setting-lines">
           <div class="setting-line">
-            <div class="setting-label"><strong>Show song names</strong><small>Show a level’s song name (and search it) wherever the app already knows it. Names are found when you open a level’s music button, or with the button below.</small></div>
+            <div class="setting-label"><strong>Show song names</strong><small>Show a level’s song name (and search it) wherever the app already knows it. Names are found when you open a level’s music button, or in bulk with Look up the rest in Settings › Data loading.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="showSongNames"> Show song names</label>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Look up the rest</strong><small id="songBulkInfo">Finds the names of all songs on the lists, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.</small></div>
-            <div class="transfer-btns">
-              <button class="btn btn-ghost small-btn" id="songBulkBtn">Look up all song names</button>
-              <button class="btn btn-ghost small-btn danger" id="songForgetBtn" data-tip="Delete every saved song name">Forget all song names</button>
-              <button class="btn btn-ghost small-btn" id="songBulkStopBtn" hidden>Stop</button>
-            </div>
           </div>
         </div>
       </div>
@@ -915,7 +1012,7 @@
   <div class="modal wn-modal" role="dialog" aria-label="What's new">
     <div class="modal-head"><h3 id="whatsNewTitle">What’s new</h3><button class="icon-tool" id="whatsNewClose" aria-label="Close">✕</button></div>
     <div class="modal-body" id="whatsNewBody"></div>
-    <div class="wn-foot"><button class="btn" id="whatsNewOk" type="button">Got it</button></div>
+    <div class="wn-foot"><button class="btn btn-ghost" id="whatsNewShow" type="button" hidden>Show me what’s new</button><button class="btn" id="whatsNewOk" type="button">Got it</button></div>
   </div>
 </div>
 
@@ -1003,19 +1100,18 @@
 </div>
 </template>
 
-<div id="miniBadge" class="mini-badge" hidden role="status">
-  <span class="mini-badge-dot" aria-hidden="true"></span><span class="mini-badge-text">Playing in the background</span><span class="mini-badge-title"></span>
-  <button type="button" class="btn btn-ghost small-btn" data-mb="toggle">Pause</button>
-  <button type="button" class="btn btn-ghost small-btn" data-mb="show" data-tip="Bring the player back">Show</button>
-  <button type="button" class="mini-badge-x" data-mb="close" aria-label="Stop the video" data-tip="Stop the video">×</button>
-</div>
+<div id="statusDock" class="status-dock" role="status" aria-live="polite"></div>
 <script src="countries.js"></script>
 <script src="releases.js"></script>
 <script src="pure.js"></script>
+<script src="panel-fx.js"></script>
 <script src="app.js"></script>
   <script src="features.js"></script>
   <script src="packs.js"></script>
   <script src="extras.js"></script>
+  <script src="card.js"></script>
+  <script src="compare.js"></script>
+  <script src="queue.js"></script>
 <script src="tour.js"></script>
 <script src="whatsnew.js"></script>
 </body>

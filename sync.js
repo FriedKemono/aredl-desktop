@@ -36,6 +36,13 @@ class SyncError extends Error {}
 // every setting the app has travels with the save file (the ones that only act on one system, such as the Windows window
 // button colours, are kept in the file and simply have no effect on the other system)
 const portable = (k) => !!transfer.SPEC[k];
+// The buttons beside a level's name (which are hidden, and whether the row is unfolded) travel with the Demonlist settings, not with the general settings
+const DEMON_KEYS = ['hiddenTools', 'toolsExpanded'];
+const demonTools = (settings) => {
+  const out = {};
+  if (isObj(settings)) for (const k of DEMON_KEYS) if (k in settings) { const v = transfer.SPEC[k].check(settings[k]); if (v !== undefined) out[k] = v; }
+  return out;
+};
 
 // ---- what one block looks like (the cleaned form, the same on every computer) ----
 function payloadOf(id, src) {
@@ -44,7 +51,7 @@ function payloadOf(id, src) {
     case 'settings': {
       const out = {};
       for (const k of Object.keys(transfer.SPEC)) {
-        if (!portable(k) || !src.settings || !(k in src.settings)) continue;
+        if (!portable(k) || DEMON_KEYS.includes(k) || !src.settings || !(k in src.settings)) continue;
         const v = transfer.SPEC[k].check(src.settings[k]);
         if (v !== undefined) out[k] = v;
       }
@@ -55,7 +62,7 @@ function payloadOf(id, src) {
     case 'favourites': return L('favourites', src.favourites);
     case 'lists': return L('lists', src.customLists);
     case 'filters': return L('filters', src.savedFilters);
-    case 'demonlist': return L('demonlist', src.thumbOverrides);
+    case 'demonlist': return { overrides: L('demonlist', src.thumbOverrides), tools: demonTools(src.settings) };
     case 'personal': return L('personal', src.personal);
     case 'notifications': return L('notifications', src.clearedNotifications);
     case 'following': return { following: L('following', src.following), notices: L('followNotifications', src.followNotifications) };
@@ -67,23 +74,25 @@ function cleanRemote(id, raw) {
   switch (id) {
     case 'settings': {
       const out = {};
-      if (isObj(raw)) for (const k of Object.keys(raw)) if (portable(k)) { const v = transfer.SPEC[k].check(raw[k]); if (v !== undefined) out[k] = v; }
+      if (isObj(raw)) for (const k of Object.keys(raw)) if (portable(k) && !DEMON_KEYS.includes(k)) { const v = transfer.SPEC[k].check(raw[k]); if (v !== undefined) out[k] = v; }
       const bg = isObj(raw) ? transfer.cleanBackdropFile(raw.bgCustomFile) : undefined;
       if (bg) out.bgCustomFile = bg;
       return out;
     }
     case 'following': return { following: transfer.cleanList('following', isObj(raw) ? raw.following : []).items, notices: transfer.cleanList('followNotifications', isObj(raw) ? raw.notices : []).items };
-    case 'favourites': case 'lists': case 'filters': case 'demonlist': case 'personal': case 'notifications': return transfer.cleanList(id, raw).items;
+    case 'demonlist': return { overrides: transfer.cleanList('demonlist', isObj(raw) ? raw.overrides : raw).items, tools: demonTools(isObj(raw) ? raw.tools : null) }; // (a save from before the buttons were part of it is just the list)
+    case 'favourites': case 'lists': case 'filters': case 'personal': case 'notifications': return transfer.cleanList(id, raw).items;
     default: return null;
   }
 }
-const isEmpty = (id, p) => (id === 'settings' ? !Object.keys(p).length : id === 'following' ? !p.following.length && !p.notices.length : !p.length);
+const isEmpty = (id, p) => (id === 'settings' ? !Object.keys(p).length : id === 'following' ? !p.following.length && !p.notices.length : id === 'demonlist' ? !p.overrides.length && !Object.keys(p.tools).length : !p.length);
 
 // two different versions of a block combined without losing either (used for the first sync only)
 function mergeBlocks(id, a, b) {
   if (id === 'following') {
     return { following: transfer.combine('following', a.following, b.following, 'merge').list, notices: transfer.combine('followNotifications', a.notices, b.notices, 'merge').list };
   }
+  if (id === 'demonlist') return { overrides: transfer.combine('demonlist', a.overrides, b.overrides, 'merge').list, tools: Object.keys(b.tools).length ? b.tools : a.tools };
   if (id === 'settings') return null; // settings can't be merged meaningfully: the newer side wins
   return transfer.combine(id, a, b, 'merge').list;
 }
@@ -213,7 +222,7 @@ function createSync({ userDataDir, io, now = () => Date.now(), log = console, fi
     return result;
   }
 
-  const countOf = (pl) => (Array.isArray(pl) ? pl.length : (isObj(pl) ? Object.keys(pl).length : 0));
+  const countOf = (pl) => (Array.isArray(pl) ? pl.length : (isObj(pl) && Array.isArray(pl.overrides) ? pl.overrides.length : (isObj(pl) ? Object.keys(pl).length : 0)));
   // the parts whose size changed by a lot since they last matched the folder (many added, or most of it gone): worth asking about
   function bigChanges() {
     const st = load();
@@ -253,6 +262,11 @@ function createSync({ userDataDir, io, now = () => Date.now(), log = console, fi
     if (id === 'following') {
       const a = diffList('following', local.following, rem.following), b = diffList('followNotifications', local.notices, rem.notices);
       return { id, label: sec.label, onlyHere: a.onlyHere, onlyFolder: a.onlyFolder, changed: a.changed + b.changed };
+    }
+    if (id === 'demonlist') {
+      const d = diffList('demonlist', local.overrides, rem.overrides);
+      const toolsDiffer = hash(local.tools) !== hash(rem.tools);
+      return { id, label: sec.label, onlyHere: d.onlyHere, onlyFolder: d.onlyFolder, changed: d.changed + (toolsDiffer ? 1 : 0), ...(toolsDiffer ? { changedNames: ['Level buttons'] } : {}) };
     }
     return { id, label: sec.label, ...diffList(id, local, rem) };
   }

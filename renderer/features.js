@@ -76,7 +76,7 @@
     for (let i = 0; i < 300 && current; i++) await new Promise(r => setTimeout(r, 1000)); // not on top of a dialog that is open
     let answered = false;
     const reply = (ok) => { if (answered) return; answered = true; window.aredl.syncBigAnswer(id, ok); };
-    const m = openModal({ title: 'Save a big change?', persistent: true, onClose: () => reply(false) });
+    const m = openModal({ title: 'Save a big change?', onClose: () => reply(false) }); // closing it any way counts as “don’t save”
     m.body.appendChild(el('p', null, 'A lot has changed since the last save to Google Drive. Saving it replaces what is in the folder.'));
     const list = el('div', 'fx-list');
     for (const c of changes) {
@@ -308,7 +308,28 @@
     const tabs = [...document.querySelectorAll('.nav-btn[data-tab]')].map(b => ({ id: b.dataset.tab, label: (b.textContent || '').trim() })).filter(t => t.label);
     const items = tabs.map(t => ({ kind: 'Go to', label: t.label, hint: `Opens the ${t.label} tab`, keys: `open ${t.label} tab`, run: () => showTab(t.id) }));
     items.push(
-      { kind: 'Action', label: `API responses: ${appSettings.showRaw ? 'on' : 'off'}`, hint: `Click to turn the raw API response boxes ${appSettings.showRaw ? 'off' : 'on'}`, keys: 'show hide toggle turn on off raw api responses json debug developer', run: () => { const on = !appSettings.showRaw; setSetting('showRaw', on); applyRawVisibility(); showToast(on ? 'API responses are shown' : 'API responses are hidden'); } },
+      { kind: 'Action', onlyWhenSearching: true, label: `API responses: ${appSettings.showRaw ? 'on' : 'off'}`, hint: `Click to turn the raw API response boxes ${appSettings.showRaw ? 'off' : 'on'}`, keys: 'show hide toggle turn on off raw api responses json debug developer', run: () => { const on = !appSettings.showRaw; setSetting('showRaw', on); applyRawVisibility(); showToast(on ? 'API responses are shown' : 'API responses are hidden'); } },
+      // switches: each runs the real checkbox of its setting, so it does exactly what the checkbox does
+      ...[
+        ['idleOnToggle', 'Idle screen', () => appSettings.idleOn !== false, 'idle screen screensaver'],
+        ['notifyFollowed', 'Desktop notifications for followed levels', () => appSettings.notifyFollowed === true, 'desktop notifications followed levels'],
+        ['notifyNewLevels', 'Desktop notifications for new levels', () => appSettings.notifyNewLevels === true, 'desktop notifications new levels'],
+        ['mediaKeys', 'Media keys', () => appSettings.mediaKeys !== false, 'media keys play pause next previous'],
+        ['showSongNames', 'Song names', () => appSettings.showSongNames !== false, 'show song names'],
+        ['gdDetailsToggle', 'GD level details', () => appSettings.gdDetails !== false, 'gd level details length objects downloads likes rate description'],
+        ['gdExtendedToggle', 'Extended level info', () => appSettings.gdExtended === true, 'extended level info creator stars copied from uploaded updated editor time'],
+        ['reduceMotion', 'Reduced animations', () => !!appSettings.reduceMotion, 'reduce animations motion'],
+        ['statusDockToggle', 'Status bar', () => appSettings.showStatusDock !== false, 'status bar downloads background minimised video indicator'],
+        ['globalPaletteOn', 'Command palette from anywhere', () => appSettings.globalPaletteOn === true, 'global key command palette from anywhere'],
+      ].map(([id, label, get, keys]) => {
+        const on = get();
+        return { kind: 'Action', onlyWhenSearching: true, label: `${label}: ${on ? 'on' : 'off'}`, hint: `Click to turn it ${on ? 'off' : 'on'}`, keys: `toggle turn on off ${keys}`,
+          run: () => { const c = document.getElementById(id); if (!c) return; c.checked = !c.checked; c.dispatchEvent(new Event('change', { bubbles: true })); showToast(`${label} ${get() ? 'on' : 'off'}`); } };
+      }),
+      ...THEMES.map(t => ({ kind: 'Action', onlyWhenSearching: true, label: `Theme: ${t.name}`, hint: appSettings.theme === t.id ? 'The current theme' : 'Changes the colour scheme', keys: `theme ${t.name} colour color scheme`,
+        run: () => { const card = document.querySelector(`[data-theme-id="${t.id}"]`); if (card) card.click(); } })),
+      ...(typeof barLevel === 'function' && barLevel() ? [{ kind: 'Action', label: 'Level card', hint: `Makes a picture of ${barLevel().name} to copy or save`, keys: 'export level card image picture share png save', run: () => fx.openLevelCard(barLevel()) }] : []),
+      { kind: 'Action', label: 'Video queue', hint: 'The levels whose videos play one after another', keys: 'video queue playlist play next videos', run: () => fx.openQueue() },
       { kind: 'Action', label: 'Pick a level', hint: 'Rolls a random level to play, using your filters', keys: 'pick a random level to play dice roll next what should i play', run: () => fx.openPicker() },
       { kind: 'Action', label: 'Points what-if', hint: 'Opens the calculator for points and rank after beating a level', keys: 'open the points what-if calculator rank points calculator if', run: () => fx.openWhatIf() },
       { kind: 'Action', label: 'Personal list stats', hint: 'Shows charts and the yearly recap of the personal list', keys: 'show your personal list stats statistics charts recap', run: () => { showTab('personal'); fx.showStats(true); } },
@@ -320,10 +341,15 @@
     (fx.filters || []).forEach(f => items.push({ kind: 'Filter', label: f.name, hint: `Applies this filter in the Demon List · ${modeLabel(f.mode)}`, keys: `apply the filter ${f.name}`, run: () => { showTab('list'); fx.applySavedFilter(f); } }));
     return items;
   }
+  // the levels opened recently (appSettings.recentLevels, newest first), for when nothing is typed
+  function recentItems() {
+    const list = Array.isArray(appSettings.recentLevels) ? appSettings.recentLevels : [];
+    return list.slice(0, 8).map(r => ({ kind: 'Recent', label: r.name, hint: `${r.position != null ? '#' + r.position + ' · ' : ''}opened recently`, keys: '', run: () => jumpToLevel(r.level_id, r.mode) }));
+  }
   function paletteSearch(q) {
     const query = norm(q).trim();
     const acts = paletteActions();
-    if (!query) return acts;
+    if (!query) return [...recentItems(), ...acts.filter(a => !a.onlyWhenSearching)]; // nothing typed: the levels opened recently, then the actions (not the switches and themes: those are found by typing)
     const out = [];
     const scoreText = (text, keys) => { const t = norm(text); if (t === query) return 100; if (t.startsWith(query)) return 80; if (t.includes(query)) return 55; if (keys && norm(keys).includes(query)) return 35; return 0; };
     acts.forEach(a => { const s = scoreText(a.label, a.keys); if (s) out.push({ ...a, score: s + 10 }); });
@@ -367,7 +393,7 @@
         if (node.matches('.api-logs .settings-card, .settings-card') && node.querySelector('.setting-line')) return;
         const label = (node.querySelector('.setting-label strong, h3') || {}).textContent || 'Setting', card = node.closest('.settings-card'), cname = card && card.querySelector('h3') ? card.querySelector('h3').textContent : '';
         const text = `${label} ${node.textContent}`;
-        if (norm(text).includes(q) && ok()) add('Setting', label.trim(), text, () => { showTab('settings'); if (node.closest('.adv-only') && appSettings.showAdvanced !== true) showAdvancedSettings(true); setTimeout(() => { node.scrollIntoView({ block: 'center' }); node.classList.add('fx-flash'); setTimeout(() => node.classList.remove('fx-flash'), 1800); }, 250); }, 28, `set:${cname}:${label}`, `Opens this setting · Settings${cname ? ' › ' + cname.trim() : ''}`);
+        if (norm(text).includes(q) && ok()) add('Setting', label.trim(), text, () => { showTab('settings'); if (window.unfoldSettingsFor) unfoldSettingsFor(node); if (node.closest('.adv-only') && appSettings.showAdvanced !== true) showAdvancedSettings(true); setTimeout(() => { node.scrollIntoView({ block: 'center' }); node.classList.add('fx-flash'); setTimeout(() => node.classList.remove('fx-flash'), 1800); }, 250); }, 28, `set:${cname}:${label}`, `Opens this setting · Settings${cname ? ' › ' + cname.trim() : ''}`);
       });
     } catch { /* settings not drawn */ }
     try { let ok = cap(25); (typeof submissionsData !== 'undefined' ? submissionsData : []).forEach(it => { const text = flat(it); if (norm(text).includes(q) && ok()) add('Submission', subLevelName(it) || 'A level', text, () => { showTab('submissions'); const id = subLevelId(it); if (id != null) jumpToSubmission(id); }, 32, `sub:${subKey(it)}`, `Opens this submission in Submissions${it && it.status ? ' · ' + String(it.status) : ''}`); }); } catch { /* none */ }
@@ -948,6 +974,14 @@
       line('Busiest month', best ? `${MONTHS[perMonth.indexOf(best)]} (${best})` : '—');
       const ds = inYear.map(x => x.date).sort((a, b) => a - b); line('First → last', ds.length ? `${fmtD(ds[0])} → ${fmtD(ds[ds.length - 1])}` : '—');
       sec4.appendChild(lines); box.appendChild(sec4);
+      const pts = inYear.reduce((t, x) => t + (x.r.pointsNum || 0), 0), hardestLevel = hy && hy.r.id ? { level_id: hy.r.id, name: hy.r.name } : null;
+      const expo = el('button', 'btn btn-ghost small-btn', 'Export as card'); expo.type = 'button';
+      expo.addEventListener('click', () => fx.openRecapCard({
+        year: recapYear, mode, count: inYear.length, prev: prev.length ? prev.length : null, points: pts ? pts.toLocaleString(undefined, { maximumFractionDigits: 1 }) : '',
+        hardest: hy ? `${hy.r.name} (tier ${hy.r.tier})` : '', attempts: ay ? `${ay.r.name} (${ay.attempts.toLocaleString()})` : '', busiest: best ? `${MONTHS[perMonth.indexOf(best)]} (${best})` : '',
+        dates: ds.length ? `${fmtD(ds[0])} → ${fmtD(ds[ds.length - 1])}` : '', perMonth, picLevel: hardestLevel ? { level: hardestLevel, mode } : null,
+      }));
+      h4.appendChild(expo);
     }
   }
   fx.showStats = function showStats(on) {
@@ -1040,6 +1074,7 @@
     if (!fx.lists.length && !fx.view) {
       const add = el('button', 'fx-listchip add', '+ New list'); add.addEventListener('click', () => fx.createList()); bar.appendChild(add);
       const imp = el('button', 'fx-listchip add', 'Import a list…'); imp.addEventListener('click', () => fx.importList()); bar.appendChild(imp);
+      if (state.favourites.length) { const card = el('button', 'btn btn-ghost small-btn', 'Export card'); card.type = 'button'; card.addEventListener('click', () => fx.openListCard({ name: 'Favourites', items: state.favourites, fav: true })); bar.appendChild(card); }
       return;
     }
     const chip = (label, on, fn, count) => { const b = el('button', 'fx-listchip' + (on ? ' on' : '')); b.type = 'button'; b.appendChild(document.createTextNode(label)); if (count != null) b.appendChild(el('span', 'fx-listchip-n', String(count))); b.addEventListener('click', fn); bar.appendChild(b); return b; };
@@ -1056,6 +1091,12 @@
       let armed = false; del.addEventListener('click', async () => { if (!armed) { armed = true; del.textContent = 'Click again to delete'; setTimeout(() => { armed = false; del.textContent = 'Delete list'; }, 3500); return; } fx.lists = fx.lists.filter(l => l !== active); fx.view = null; await saveLists(); renderFavourites(); showToast('List deleted'); });
       tools.append(ren, sh, del); bar.appendChild(tools);
     }
+    const shown = active || { name: 'Favourites', items: state.favourites, fav: true };
+    if (shown.items.length) {
+      const card = el('button', 'btn btn-ghost small-btn', 'Export card'); card.type = 'button';
+      card.addEventListener('click', () => fx.openListCard(shown));
+      (active ? bar.querySelector('.fx-listtools') : bar).appendChild(card);
+    }
   };
   fx.openList = function (id) { fx.view = id; showTab('favourites'); renderFavourites(); };
   fx.createList = async function (first) {
@@ -1066,6 +1107,24 @@
     if (!first) { fx.view = list.id; showTab('favourites'); }
     renderFavourites(); showToast(first ? `Added to “${name}”` : `List “${name}” created`);
     return list;
+  };
+  // every given level into a list the person picks (or a new one); levels that are already in it stay as they are
+  fx.bulkAddToList = function (levels, x, y) {
+    const addTo = async (list) => {
+      const missing = levels.filter(l => !inList(list, l.level_id));
+      if (!missing.length) { showToast(`All of them are already in “${list.name}”`); return; }
+      list.items = [...list.items, ...missing.map(levelRec)];
+      await saveLists(); renderFavourites(); showToast(`Added ${missing.length} to “${list.name}”`);
+    };
+    const items = fx.lists.map(l => ({ label: `${l.name} (${l.items.length})`, onClick: () => addTo(l) }));
+    if (items.length) items.push({ separator: true });
+    items.push({ label: 'New list…', onClick: async () => {
+      const name = await askName({ title: 'New list', label: 'Name your list (for example “To practise”)', ok: 'Create list' });
+      if (!name) return;
+      const list = { id: uid(), name, items: levels.map(levelRec), createdAt: new Date().toISOString() };
+      fx.lists = [...fx.lists, list]; await saveLists(); renderFavourites(); showToast(`Added ${levels.length} to “${name}”`);
+    } });
+    showContextMenu(x, y, items);
   };
   fx.toggleInList = async function (list, level) {
     if (inList(list, level.level_id)) list.items = list.items.filter(i => String(i.level_id) !== String(level.level_id));
@@ -1185,6 +1244,68 @@
     const known = ids.filter(id => songNames.has(String(id))).length;
     return `${known} of ${ids.length} song names are known. “Look up all song names” finds the rest, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.`;
   }
+  // Settings › Data loading › Level data: keeping what is loaded for a level, and downloading it for every level
+  function wireLevelData() {
+    const KINDS = [['detail', 'Level details'], ['creators', 'Creators'], ['history', 'History'], ['packs', 'Packs'], ['copies', 'Custom copies'], ['records', 'Records'], ['gd', 'Game server details']];
+    const kindsOn = () => Object.assign({ detail: true }, appSettings.levelDlKinds || {}); // the level details unless switched off; the rest only when switched on
+    const toggle = $('#levelCacheToggle'), days = $('#levelCacheDays'), info = $('#levelCacheInfo'), clear = $('#levelCacheClear');
+    const box = $('#levelDlKinds'), start = $('#levelDlStart'), stop = $('#levelDlStop'), status = $('#levelDlStatus'), auto = $('#levelDlAuto');
+    toggle.checked = appSettings.levelCache !== false;
+    days.value = String(appSettings.levelCacheDays === undefined ? 7 : appSettings.levelCacheDays);
+    auto.checked = appSettings.levelDlAuto === true;
+    toggle.addEventListener('change', () => setSetting('levelCache', toggle.checked));
+    days.addEventListener('change', () => setSetting('levelCacheDays', Number(days.value)));
+    auto.addEventListener('change', () => setSetting('levelDlAuto', auto.checked));
+    KINDS.forEach(([key, label]) => {
+      const wrap = el('label', 'checkbox-wrap'), input = el('input'); input.type = 'checkbox'; input.checked = kindsOn()[key] === true;
+      input.addEventListener('change', () => setSetting('levelDlKinds', Object.assign(kindsOn(), { [key]: input.checked })));
+      wrap.append(input, document.createTextNode(` ${label}`)); box.appendChild(wrap);
+    });
+    async function refreshInfo() {
+      let i = null; try { i = await window.aredl.levelCacheInfo(); } catch { i = null; }
+      info.textContent = !i ? 'Not available.' : i.items ? `${i.items.toLocaleString()} saved answers, ${(i.bytes / 1048576).toFixed(1)} MB on this computer.` : 'Nothing is saved yet.';
+    }
+    clear.addEventListener('click', async () => {
+      const ok = await fx.confirm({ title: 'Clear saved level data?', body: 'Everything saved about levels on this computer is deleted. Each level asks for its data again the next time it is opened.', confirmLabel: 'Clear', danger: true });
+      if (!ok) return;
+      await window.aredl.levelCacheClear().catch(() => null);
+      detailCache.clear(); creatorsCache.clear(); creatorsDone.clear(); gdInfoCache.clear();
+      await refreshInfo(); showToast('Saved level data cleared');
+    });
+    // every level of both lists, as the requests will name them (the game level id is what the app asks with)
+    async function startDownload() {
+      await bothLevels();
+      const levels = MODES.flatMap(m => levelsOf(m).filter(l => l.level_id != null).map(l => ({ id: l.level_id, mode: m, gd: l.level_id })));
+      return window.aredl.levelDlStart({ levels, kinds: kindsOn() }).catch(err => ({ ok: false, error: errMsg(err) }));
+    }
+    start.addEventListener('click', async () => {
+      start.disabled = true; status.textContent = 'Loading the level lists…';
+      const res = await startDownload();
+      if (!res.ok) { status.textContent = res.error || 'Could not start.'; start.disabled = false; }
+    });
+    stop.addEventListener('click', () => { stop.disabled = true; stop.textContent = 'Stopping…'; window.aredl.levelDlStop(); });
+    // the time left as the main process measured it (a moving average, so it settles instead of jumping)
+    const dlEta = (p) => {
+      if (p.etaSecs == null) return 'estimating the time left…';
+      const s = p.etaSecs;
+      return s < 60 ? `about ${Math.max(1, s)} s left` : s < 3600 ? `about ${Math.round(s / 60)} min left` : `about ${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min left`;
+    };
+    const show = (p) => {
+      if (!p) return;
+      if (p.running) {
+        start.hidden = true; stop.hidden = false; stop.disabled = false; stop.textContent = 'Stop';
+        status.textContent = `Downloading… ${p.done.toLocaleString()} of ${p.total.toLocaleString()} levels${p.errors ? `, ${p.errors} failed` : ''}, ${dlEta(p)}${p.message ? `. ${p.message}` : '.'}`;
+      } else {
+        start.hidden = false; start.disabled = false; stop.hidden = true;
+        if (p.total) { status.textContent = `${p.message || 'Done'} ${p.done.toLocaleString()} of ${p.total.toLocaleString()} levels${p.errors ? `, ${p.errors} failed` : ''} at ${new Date().toLocaleTimeString()}.`.replace(/^ /, ''); refreshInfo(); }
+      }
+    };
+    window.aredl.onLevelDlProgress(show);
+    window.aredl.levelDlStatus().then(p => { if (p && p.running) show(p); }).catch(() => {});
+    refreshInfo();
+    // in the background, a few seconds after start-up, when it is switched on
+    setTimeout(() => { if (appSettings.levelDlAuto === true && appSettings.levelCache !== false) startDownload(); }, 10000);
+  }
   function wireSongSettings() {
     const toggle = $('#showSongNames'), bulk = $('#songBulkBtn'), stop = $('#songBulkStopBtn'), info = $('#songBulkInfo'), forget = $('#songForgetBtn');
     toggle.checked = appSettings.showSongNames !== false;
@@ -1271,7 +1392,7 @@
     let iv; try { iv = await window.aredl.syncGetIntervals(); } catch { return; }
     syncTimes = { saveAt: iv.nextSave ? Date.now() + (iv.nextSave - iv.now) : null, checkAt: iv.nextCheck ? Date.now() + (iv.nextCheck - iv.now) : null, linked: iv.linked, pending: iv.pending, save: iv.save, check: iv.check };
     drawSyncClock();
-    if (!syncClock) syncClock = setInterval(() => { if (document.getElementById('tab-settings').classList.contains('active')) drawSyncClock(); }, 1000);
+    if (!syncClock) syncClock = setInterval(() => { if (!document.hidden && document.getElementById('tab-settings').classList.contains('active')) drawSyncClock(); }, 1000);
     $('#syncSaveSelect').value = String(iv.save);
     $('#syncCheckSelect').value = String(iv.linked ? iv.save : iv.check);
     $('#syncLinked').checked = iv.linked;
@@ -1286,7 +1407,8 @@
     const left = (at) => { const ms = Math.max(0, at - Date.now()), m = Math.floor(ms / 60000), sec = Math.floor(ms / 1000) % 60; return `${m}:${String(sec).padStart(2, '0')}`; };
     const save = t.saveAt ? `next save in ${left(t.saveAt)}${t.pending ? ' (changes are waiting to be saved)' : ' (nothing to save right now)'}` : 'saves when the app closes';
     const check = t.checkAt ? `next check in ${left(t.checkAt)}` : 'checks when the app starts';
-    box.textContent = t.linked ? (t.saveAt ? `Save and check together: ${left(t.saveAt)} until the next run${t.pending ? ' (changes are waiting to be saved)' : ' (nothing to save right now)'}.` : 'Nothing runs on a timer; the app saves when it closes.') : `${save[0].toUpperCase() + save.slice(1)}; ${check}.`;
+    const txt = t.linked ? (t.saveAt ? `Save and check together: ${left(t.saveAt)} until the next run${t.pending ? ' (changes are waiting to be saved)' : ' (nothing to save right now)'}.` : 'Nothing runs on a timer; the app saves when it closes.') : `${save[0].toUpperCase() + save.slice(1)}; ${check}.`;
+    if (box.textContent !== txt) box.textContent = txt; // (the page is laid out again only when the text changed)
     if (t.saveAt && Date.now() > t.saveAt + 1500) { syncTimes = null; refreshSyncTiming(true); } // a run happened: ask for the new times
     else if (t.checkAt && Date.now() > t.checkAt + 1500) { syncTimes = null; refreshSyncTiming(true); }
   }
@@ -1478,11 +1600,11 @@
   fx.onSettingsShown = () => { refreshSync(); refreshBackdropSettings(); $('#songBulkInfo').textContent = songInfoText(); };
 
   // ==========================================================================
-  // The Demon List Refresh button: a popup with two separate choices that stays open until it is closed
+  // The Demon List Refresh button: a popup with separate choices; a click outside it closes it (what is running carries on)
   // ==========================================================================
   fx.openRefreshPopup = function () {
     if (current && current.isRefresh) return;
-    const m = openModal({ title: 'Refresh', persistent: true }); m.isRefresh = true;
+    const m = openModal({ title: 'Refresh' }); m.isRefresh = true;
     const row = (title, about) => {
       const r = el('div', 'fx-refresh-row'), t = el('div', 'fx-refresh-text'), btn = el('button', 'btn small-btn', 'Refresh'), st = el('div', 'fx-hint', '');
       t.append(el('strong', null, title), el('div', 'fx-hint', about), st); r.append(t, btn); m.body.appendChild(r);
@@ -1493,6 +1615,15 @@
       lv.btn.disabled = true; lv.btn.textContent = 'Refreshing…'; lv.st.textContent = '';
       try { await refreshLevelData(); lv.st.textContent = `Done at ${new Date().toLocaleTimeString()}.`; } catch (err) { lv.st.textContent = `Couldn’t refresh (${errMsg(err)}).`; }
       lv.btn.disabled = false; lv.btn.textContent = 'Refresh';
+    });
+    const sl = row('Selected level’s data', 'Asks again for everything kept about the selected level: its details, creators, history, packs, records and game server details. Every other level keeps what is saved, so they still open at once.');
+    sl.btn.textContent = 'Reload';
+    sl.btn.addEventListener('click', async () => {
+      const levels = selectedLevelsNow();
+      if (!levels.length) { sl.st.textContent = 'Select a level first.'; return; }
+      sl.btn.disabled = true; sl.btn.textContent = 'Reloading…'; sl.st.textContent = '';
+      try { await reloadLevelsData(levels); sl.st.textContent = `Done at ${new Date().toLocaleTimeString()}${levels.length > 1 ? ` for ${levels.length} levels` : ''}.`; } catch (err) { sl.st.textContent = `Couldn’t reload (${errMsg(err)}).`; }
+      sl.btn.disabled = false; sl.btn.textContent = 'Reload';
     });
     const pc = row('Level pictures', 'Loads AREDL’s level pictures again, including levels that had none last time. The app keeps a picture after loading it once, so this is only needed when AREDL has added or changed pictures.');
     pc.btn.addEventListener('click', () => { refreshAredlPictures(); pc.st.textContent = `Done at ${new Date().toLocaleTimeString()}.`; });
@@ -1534,7 +1665,7 @@
     $('#plStatsBtn').addEventListener('click', () => fx.showStats());
     $('#plWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
     $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
-    wireEdelInputs(); wireSongSettings(); wireSync(); wirePaletteKey(); wireGlobalKey();
+    wireEdelInputs(); wireSongSettings(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
     await refreshSongCache(); rerenderSongViews();
     fx.renderListBar();
   }

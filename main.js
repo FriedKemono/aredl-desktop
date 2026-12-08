@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, nativeImage, shell, dialog, screen, session, globalShortcut, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, safeStorage, nativeImage, clipboard, shell, dialog, screen, session, globalShortcut, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -99,6 +99,8 @@ const settingsPath = () => path.join(userDataDir(), 'settings.json');
 const clearedNotifsPath = () => path.join(userDataDir(), 'cleared-notifications.json');
 
 let mainWindow = null;
+// a message to the app window; nothing happens (and nothing throws) when it is gone, e.g. a timer that fires while the app is closing
+const sendToMain = (channel, data) => { try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); } catch { /* the window is closing */ } };
 let tray = null;
 let pollTimer = null;
 let cachedApiKey = null; // decrypted, kept only in memory while running
@@ -106,18 +108,24 @@ let cachedApiKey = null; // decrypted, kept only in memory while running
 // App preferences (theme, nav placement, ...) live in the app's data folder.
 // localStorage can't be used for this: the renderer's origin includes a
 // random port, so it would reset on every launch.
+// (read from the disk once and kept: it is asked for many times a second while a video moves, and every write below goes through here or clears the copy)
+let settingsCache = null;
 function loadSettings() {
-  try {
-    const data = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
-    return data && typeof data === 'object' ? data : {};
-  } catch {
-    return {};
+  if (!settingsCache) {
+    try {
+      const data = JSON.parse(fs.readFileSync(settingsPath(), 'utf8'));
+      settingsCache = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+    } catch {
+      settingsCache = {};
+    }
   }
+  return { ...settingsCache };
 }
 function saveSettings(patch) {
   const merged = { ...loadSettings(), ...patch };
   fs.writeFileSync(settingsPath(), JSON.stringify(merged));
-  return merged;
+  settingsCache = merged;
+  return { ...merged };
 }
 
 // ---------------------------------------------------------------------------
@@ -196,7 +204,7 @@ function logRequest(entry) {
   if (!entry.kind) entry.kind = 'api'; // 'api' = api.aredl.net, 'misc' = everything else (song lookups...)
   requestLog.push(entry);
   if (requestLog.length > REQUEST_LOG_MAX) requestLog.shift();
-  if (mainWindow) mainWindow.webContents.send('requestLog:new', entry);
+  sendToMain('requestLog:new', entry);
 }
 
 // What a response says about its own rate limit (when the server sends it): the limit, what is left, and how long to wait after a 429.
@@ -234,7 +242,7 @@ async function apiFetch(url, { requireAuth = false } = {}) {
   const startedAt = Date.now();
   let res, err;
   try {
-    res = await fetch(url, { headers });
+    res = await fetch(url, { headers, signal: AbortSignal.timeout(45000) }); // (a stalled connection ends with an error instead of waiting for ever)
   } catch (networkErr) {
     err = networkErr;
   }
@@ -299,17 +307,15 @@ async function pollNotifications() {
         icon: path.join(__dirname, 'assets', 'icon.png'),
       });
       n.on('click', () => {
-        if (mainWindow) {
+        if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.show();
-          mainWindow.webContents.send('navigate', 'notifications');
+          sendToMain('navigate', 'notifications');
         }
       });
       n.show();
     }
 
-    if (mainWindow && fresh.length) {
-      mainWindow.webContents.send('notifications:new', fresh);
-    }
+    if (fresh.length) sendToMain('notifications:new', fresh);
   } catch (err) {
     console.error('Notification poll failed:', err.message);
   }
@@ -529,9 +535,41 @@ function createWindow() {
   mainWindow.on('minimize', () => tell('win:away'));
   mainWindow.on('hide', () => tell('win:away'));
   mainWindow.on('restore', () => tell('win:back'));
-  mainWindow.on('show', () => tell('win:back'));
+  mainWindow.on('show', () => { tell('win:back'); setTimeout(pPrewarm, 2500); });
+  mainWindow.on('restore', () => setTimeout(pPrewarm, 2500));
+  mainWindow.webContents.once('did-finish-load', () => setTimeout(pPrewarm, 4000)); // once the app is up and quiet
 }
 
+// The menu of the tray icon (Windows, Linux) and of the Dock icon (Mac): the window, the command palette, the level picker, and the desktop notification switches.
+// What a switch changes is saved here and told to the page (`settings:patched`).
+function patchSetting(patch) {
+  saveSettings(patch);
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('settings:patched', patch);
+  refreshTrayMenu();
+}
+function runInApp(code) {
+  if (showMainWindowHere()) { setTimeout(() => mainJs(code).catch(() => {}), 300); return; }
+  createWindow(); // (a Mac keeps running with no window)
+  if (mainWindow) mainWindow.webContents.once('did-finish-load', () => setTimeout(() => mainJs(code).catch(() => {}), 1200));
+}
+function trayMenu() {
+  const s = loadSettings();
+  const sw = (label, key) => ({ label, type: 'checkbox', checked: s[key] === true, click: (item) => patchSetting({ [key]: item.checked }) });
+  return Menu.buildFromTemplate([
+    ...(process.platform === 'darwin' ? [] : [{ label: 'Open AREDL Desktop', click: () => { if (!showMainWindowHere()) createWindow(); } }]),
+    { label: 'Command palette', click: () => onGlobalPalette() },
+    { label: 'Pick a level for me', click: () => runInApp('window.fx && fx.openPicker && fx.openPicker()') },
+    { type: 'separator' },
+    { label: 'Desktop notifications', submenu: [sw('Followed levels', 'notifyFollowed'), sw('New levels', 'notifyNewLevels')] },
+    ...(process.platform === 'darwin' ? [] : [{ type: 'separator' }, { label: 'Quit', click: () => { app.isQuiting = true; app.quit(); } }]),
+  ]);
+}
+function refreshTrayMenu() {
+  try {
+    if (tray && !tray.isDestroyed()) tray.setContextMenu(trayMenu());
+    if (process.platform === 'darwin' && app.dock) app.dock.setMenu(trayMenu());
+  } catch { /* the menu stays as it was */ }
+}
 function createTray() {
   // Orange "A" on a transparent background (the full app icon is a black square,
   // which disappears into the dark tray flyout). One image per DPI scale so it
@@ -543,11 +581,7 @@ function createTray() {
   }
   tray = new Tray(icon);
   tray.setToolTip('AREDL Desktop');
-  tray.setContextMenu(Menu.buildFromTemplate([
-    { label: 'Open', click: () => mainWindow && mainWindow.show() },
-    { type: 'separator' },
-    { label: 'Quit', click: () => { app.isQuiting = true; app.quit(); } },
-  ]));
+  refreshTrayMenu();
   tray.on('click', () => mainWindow && mainWindow.show());
 }
 
@@ -588,7 +622,20 @@ function loadSongCache() {
   } catch { songCache = {}; }
   return songCache;
 }
-function saveSongCache() { try { fs.writeFileSync(songCachePath(), JSON.stringify(songCache)); } catch { /* the name still shows this session */ } }
+// (written a moment after the last change, off the main thread: looking up every song name used to rewrite the whole file, blocking, once per song)
+let songCacheTimer = null;
+function saveSongCache() {
+  if (songCacheTimer) return;
+  songCacheTimer = setTimeout(() => {
+    songCacheTimer = null;
+    if (songCache) fs.promises.writeFile(songCachePath(), JSON.stringify(songCache)).catch(() => { /* the name still shows this session */ });
+  }, 1500);
+}
+app.on('will-quit', () => {
+  if (!songCacheTimer) return;
+  clearTimeout(songCacheTimer); songCacheTimer = null;
+  try { if (songCache) fs.writeFileSync(songCachePath(), JSON.stringify(songCache)); } catch { /* not saved */ }
+});
 function decodeEntities(str) {
   return String(str)
     .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCodePoint(parseInt(h, 16)))
@@ -603,13 +650,16 @@ function metaContent(html, prop) {
   return b ? decodeEntities(b[1]) : '';
 }
 // every request that isn't to the AREDL API is written to the log too (as 'misc'), so Settings shows everything the app sends
-async function miscFetch(url, options, what) {
+// `summarize(text)` (optional) turns the reply into one short line that is written to the log with the request, so the log also shows what came back.
+async function miscFetch(url, options, what, summarize) {
   const startedAt = Date.now();
   let res;
-  try { res = await fetch(url, options); }
+  try { res = await fetch(url, { signal: AbortSignal.timeout(25000), ...options }); } // (the caller's own signal wins)
   catch (err) { logRequest({ kind: 'misc', what, url, status: null, ok: false, timestamp: startedAt, error: err.message }); throw err; }
   const redirected = !!options && options.redirect === 'manual' && res.status >= 300 && res.status < 400; // a redirect that was asked to be looked at, not followed
-  logRequest({ kind: 'misc', what, url, status: res.status, ok: res.ok || res.status === 404 || redirected, timestamp: startedAt, error: res.ok || redirected ? undefined : `HTTP ${res.status}`, ...rateInfo(res) });
+  let detail;
+  if (typeof summarize === 'function' && res.ok) { try { detail = String(summarize(await res.clone().text()) || '').slice(0, 400) || undefined; } catch { detail = undefined; } }
+  logRequest({ kind: 'misc', what, url, status: res.status, ok: res.ok || res.status === 404 || redirected, timestamp: startedAt, error: res.ok || redirected ? undefined : `HTTP ${res.status}`, detail, ...rateInfo(res) });
   return res;
 }
 async function fetchNewgroundsSong(id) {
@@ -652,10 +702,19 @@ async function fetchGdSong(id) {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' },
     body: `songID=${id}&secret=Wmfd2893gb7`,
     signal: AbortSignal.timeout(7000),
-  }, `Looked up song ${id} on the game server`);
+  }, `Looked up song ${id} on the game server`, (t) => {
+    const song = parseGdSong(t);
+    return song ? `Received: ${song.name || 'no name'}${song.artist ? ` by ${song.artist}` : ''}` : `Received: no song (reply “${String(t).trim().slice(0, 40)}”)`;
+  });
   const text = (await res.text()).trim();
   if (!res.ok || !text.includes('~|~')) throw new Error('The game server has no such song');
-  const parts = text.split('~|~'), map = {};
+  return parseGdSong(text);
+}
+// the reply is "key~|~value~|~key~|~value...", with 2 = name and 4 = artist
+function parseGdSong(text) {
+  const t = String(text || '').trim();
+  if (!t.includes('~|~')) return null;
+  const parts = t.split('~|~'), map = {};
   for (let i = 0; i + 1 < parts.length; i += 2) map[parts[i]] = parts[i + 1];
   return { name: decodeEntities(map['2'] || ''), artist: decodeEntities(map['4'] || '') };
 }
@@ -743,6 +802,36 @@ ipcMain.handle('song:getInfo', async (_e, rawId, opts) => {
   if (!songInflight.has(key)) songInflight.set(key, lookupSong(id, force).finally(() => songInflight.delete(key)));
   try { return await songInflight.get(key); } catch (err) { return { ok: false, id, error: err.message || 'Lookup failed' }; }
 });
+
+// GD level details (Settings › GD level details): the level's own record from the game server (the same search the game uses for a level ID).
+// One request per level, only when the page asks (and the page asks only while the setting is on); the answers are kept in memory for the session.
+const gdLevelCache = new Map(), gdLevelInflight = new Map();
+async function fetchGdLevel(id) {
+  const res = await miscFetch('https://www.boomlings.com/database/getGJLevels21.php', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' },
+    body: `str=${id}&type=0&page=0&total=0&gameVersion=22&binaryVersion=47&secret=Wmfd2893gb7`,
+    signal: AbortSignal.timeout(8000),
+  }, `Looked up level ${id} details on the game server`, (t) => {
+    const got = Pure.parseGdLevel(String(t).trim(), id);
+    return got ? `Received: ${Pure.describeGdLevel(got)}` : `Received: no level (reply “${String(t).trim().slice(0, 40)}”)`;
+  });
+  const text = (await res.text()).trim();
+  if (!res.ok) throw new Error(`The game server answered ${res.status}`);
+  const info = Pure.parseGdLevel(text, id);
+  if (!info) throw new Error('The game server has no details for this level');
+  return { ok: true, v: 2, id, ...info, raw: text.split('#')[0].split('|')[0].slice(0, 4000) }; // raw: the level’s own record, for the raw response box
+}
+ipcMain.handle('gd:getLevel', async (e, rawId, opts) => {
+  if (!fromApp(e)) return { ok: false, error: 'Not allowed' };
+  const id = Number(rawId);
+  if (!Number.isInteger(id) || id <= 0 || id > 1e9) return { ok: false, error: 'Invalid level ID' };
+  const force = !!(opts && opts.force);
+  if (!force && gdLevelCache.has(id)) return gdLevelCache.get(id);
+  if (!gdLevelInflight.has(id)) gdLevelInflight.set(id, LEVEL_LOADERS.gd(id, { force }).then((r) => { gdLevelCache.set(id, r); return r; }).finally(() => gdLevelInflight.delete(id)));
+  try { return await gdLevelInflight.get(id); } catch (err) { return { ok: false, id, error: err.message || 'Lookup failed' }; }
+});
+ipcMain.handle('gd:forgetLevels', (e) => { if (!fromApp(e)) return false; gdLevelCache.clear(); return true; }); // Refresh: downloads and likes are asked for again
 
 // ---- Export / import: settings, and the lists you keep (the rules live in settings-transfer.js) ----
 // Never included: the account / API key (credentials.bin is never read here).
@@ -851,6 +940,60 @@ ipcMain.handle('transfer:exportFile', async (_e, sections) => {
   }
 });
 
+// The page draws the title bar (36 px, scaled with the interface size), while the window buttons are the system's and have a fixed size: they are kept
+// in the middle of the bar by moving them (Mac) or giving the button area the bar's height (Windows) whenever the interface size changes.
+let uiZoomNow = 1;
+const barHeight = () => Math.round(36 * uiZoomNow);
+function placeWindowButtons() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    if (process.platform === 'darwin' && mainWindow.setWindowButtonPosition) mainWindow.setWindowButtonPosition({ x: 14, y: Math.max(0, Math.round(barHeight() / 2 - 6)) });
+    else if (process.platform === 'win32' && mainWindow.setTitleBarOverlay) mainWindow.setTitleBarOverlay({ height: barHeight() });
+  } catch { /* the buttons stay where they were */ }
+}
+// Interface size: the main window's content is scaled (the placement of the corner player already allows for the zoom factor).
+ipcMain.handle('ui:zoom', (e, factor) => {
+  if (!fromApp(e) || !mainWindow || mainWindow.isDestroyed()) return false;
+  const f = Number(factor);
+  if (!Number.isFinite(f)) return false;
+  uiZoomNow = Math.min(1.6, Math.max(0.7, f));
+  mainWindow.webContents.setZoomFactor(uiZoomNow);
+  mwGeomCache = null;
+  placeWindowButtons();
+  return true;
+});
+
+// Level card (Export level card): the page draws the picture and sends the PNG bytes; main saves it or puts it on the clipboard.
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+function cardBuffer(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < 64 || bytes.length > 40 * 1024 * 1024) return null;
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
+  return buf.subarray(0, 8).equals(PNG_SIGNATURE) ? buf : null;
+}
+ipcMain.handle('card:save', async (e, bytes, name) => {
+  if (!fromApp(e)) return { ok: false };
+  const buf = cardBuffer(bytes);
+  if (!buf) return { ok: false, error: 'The picture could not be read.' };
+  const safe = String(name || 'level-card').replace(/[\\/:*?"<>|\u0000-\u001f]/g, '').trim().slice(0, 80) || 'level-card';
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Save level card',
+    defaultPath: path.join(app.getPath('pictures'), `${safe}.png`),
+    filters: [{ name: 'PNG image', extensions: ['png'] }],
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  try { fs.writeFileSync(filePath, buf); return { ok: true, path: filePath }; }
+  catch (err) { return { ok: false, error: `Couldn’t save the file: ${err.message}` }; }
+});
+ipcMain.handle('card:copy', (e, bytes) => {
+  if (!fromApp(e)) return false;
+  const buf = cardBuffer(bytes);
+  if (!buf) return false;
+  const img = nativeImage.createFromBuffer(buf);
+  if (img.isEmpty()) return false;
+  clipboard.writeImage(img);
+  return true;
+});
+
 // Importing is two steps: look inside (and show what is there to pick from), then apply what was picked.
 let pendingImport = null;
 const PENDING_MS = 30 * 60 * 1000;
@@ -915,7 +1058,7 @@ function restoreImportBackup() {
 }
 const syncOverlay = () => {
   const o = loadSettings().overlay;
-  if (o && mainWindow && process.platform === 'win32' && mainWindow.setTitleBarOverlay) { try { mainWindow.setTitleBarOverlay({ ...o, height: 36 }); } catch { /* applied at the next start */ } }
+  if (o && mainWindow && process.platform === 'win32' && mainWindow.setTitleBarOverlay) { try { mainWindow.setTitleBarOverlay({ ...o, height: barHeight() }); } catch { /* applied at the next start */ } }
 };
 
 ipcMain.handle('transfer:importApply', async (_e, opts) => {
@@ -931,7 +1074,7 @@ ipcMain.handle('transfer:importApply', async (_e, opts) => {
     for (const id of chosen) {
       const p = plan.sections[id];
       if (id === 'settings') {
-        fs.writeFileSync(settingsPath(), JSON.stringify({ ...loadSettings(), ...p.apply }));
+        saveSettings(p.apply);
         done.push({ id, label: 'Settings', added: p.count, skipped: p.skipped.map(s => ({ label: s.label, reason: s.reason })), unknown: p.unknown });
       } else if (id === 'following') {
         const f = transfer.combine('following', readList(TRANSFER_FILES.following()), p.items, mode);
@@ -974,7 +1117,7 @@ function syncFileName() {
   return key ? `AREDL-Desktop-${require('crypto').createHash('sha256').update(String(key)).digest('hex').slice(0, 16)}.json` : null;
 }
 const drive = createDrive({ userDataDir, safeStorage, openExternal: (u) => shell.openExternal(u), request: (url, options, what) => miscFetch(url, options, what), fileName: syncFileName, log: console });
-const SYNC_FILES_OF = { settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist'], personal: ['personal'], notifications: ['notifications'], following: ['following', 'followNotifications'] };
+const SYNC_FILES_OF = { settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist', 'settings'], personal: ['personal'], notifications: ['notifications'], following: ['following', 'followNotifications'] };
 const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 const syncer = createSync({
   userDataDir,
@@ -986,9 +1129,13 @@ const syncer = createSync({
         const { bgCustomFile, ...rest } = payload;
         let file = {};
         if (bgCustomFile) { try { file = applySyncedBackdrop(bgCustomFile); } catch (err) { console.warn('Custom backdrop from the save file could not be written:', err.message); } }
-        writeJson(settingsPath(), { ...loadSettings(), ...rest, ...file });
+        writeJson(settingsPath(), { ...loadSettings(), ...rest, ...file }); settingsCache = null;
       }
       else if (id === 'following') { writeJson(TRANSFER_FILES.following(), payload.following); writeJson(TRANSFER_FILES.followNotifications(), payload.notices); }
+      else if (id === 'demonlist') { // the pictures chosen per level, and the level buttons that are shown or hidden
+        writeJson(TRANSFER_FILES.demonlist(), payload.overrides);
+        if (Object.keys(payload.tools).length) { writeJson(settingsPath(), { ...loadSettings(), ...payload.tools }); settingsCache = null; }
+      }
       else writeJson(TRANSFER_FILES[id](), payload);
     },
   },
@@ -996,7 +1143,13 @@ const syncer = createSync({
   log: console,
 });
 // A sync with a Google Drive folder: fetch the save file first, sync as usual, then upload it again if it changed.
+let syncBusyCount = 0;
 async function safeSync(mode) {
+  if (++syncBusyCount === 1) sendToMain('sync:busy', true); // (the status bar shows it if it lasts a moment)
+  try { return await safeSyncRun(mode); }
+  finally { if (--syncBusyCount === 0) sendToMain('sync:busy', false); }
+}
+async function safeSyncRun(mode) {
   try {
     if (!drive.active() || !syncFileName()) return syncer.syncNow(mode); // without a folder / a sign-in it says what is missing
     try { await drive.pull(); } catch (err) { return { ok: false, error: `Google Drive: ${err.message}` }; }
@@ -1093,7 +1246,7 @@ async function confirmBigChange() {
     const on = (_e, id, ok) => { if (id === reqId) done(!!ok); };
     const t = setTimeout(() => done(false), 10 * 60 * 1000);
     ipcMain.on('sync:bigAnswer', on);
-    mainWindow.webContents.send('sync:bigChange', { id: reqId, changes: big.map(b => ({ label: label(b.id), was: b.was, now: b.now })) });
+    sendToMain('sync:bigChange', { id: reqId, changes: big.map(b => ({ label: label(b.id), was: b.was, now: b.now })) });
   });
   bigAsking = false;
   if (!answer) bigDeclined = key;
@@ -1127,17 +1280,32 @@ ipcMain.handle('sync:setIntervals', async (_e, v) => {
 
 // ---- Desktop notifications ----
 // One helper shows them (for the page and for the new-levels check); a click brings the app forward and says where to go.
-function showDesktopNotification({ title, body, tab, refresh }) {
+function showDesktopNotification({ title, body, tab, refresh, levelId, mode }) {
   if (!Notification.isSupported()) return false;
   const n = new Notification({ title: String(title || 'AREDL Desktop').slice(0, 90), body: String(body || '').slice(0, 280), icon: path.join(__dirname, 'assets', 'icon.png') });
-  n.on('click', () => { showMainWindow(); if (mainWindow) mainWindow.webContents.send('notify:open', { tab: tab || null, refresh: !!refresh }); });
+  n.on('click', () => { showMainWindowHere(); if (mainWindow) mainWindow.webContents.send('notify:open', { tab: tab || null, refresh: !!refresh, levelId: levelId == null ? null : levelId, mode: mode || null }); });
   n.show();
   return true;
+}
+// Desktop notifications go through a small queue: ones that come within a few seconds of each other are shown as one. The test notification skips the wait.
+// (The app still lists everything in its own tabs.)
+let notifyBuffer = [], notifyTimer = null;
+function flushNotifications() {
+  const list = notifyBuffer; notifyBuffer = [];
+  if (list.length) showDesktopNotification(Pure.groupNotifications(list));
+}
+function queueNotification(n, { force = false } = {}) {
+  notifyBuffer.push(n);
+  clearTimeout(notifyTimer);
+  notifyTimer = setTimeout(flushNotifications, force ? 0 : 3000);
 }
 ipcMain.handle('notify:show', (e, p) => {
   if (!fromApp(e) || !p || typeof p !== 'object') return false;
   if (!p.force && mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused()) return false; // the app is in front: it shows its own toast
-  return showDesktopNotification({ title: p.title, body: p.body, tab: p.tab === 'notifications' ? 'notifications' : null });
+  if (!Notification.isSupported()) return false;
+  const levelId = typeof p.levelId === 'number' || (typeof p.levelId === 'string' && /^\d{1,12}$/.test(p.levelId)) ? p.levelId : null;
+  queueNotification({ title: p.title, body: p.body, tab: p.tab === 'notifications' ? 'notifications' : null, levelId, mode: p.mode === 'platformer' ? 'platformer' : 'classic' }, { force: !!p.force });
+  return true;
 });
 // New levels: every few minutes (Settings › Desktop notifications) both lists are asked for, in the background too. The ids of the last look are kept;
 // the first look only remembers them, so nothing is announced for levels that were already there.
@@ -1162,7 +1330,7 @@ async function levelWatchTick() {
     }
     store.at = Date.now();
     fs.writeFileSync(levelWatchFile(), JSON.stringify(store));
-    for (const f of found) showDesktopNotification({ ...Pure.describeNewLevels(f.fresh, f.mode), tab: 'list', refresh: true });
+    for (const f of found) queueNotification({ ...Pure.describeNewLevels(f.fresh, f.mode), tab: 'list', refresh: true });
   } catch (err) {
     console.warn('New levels check failed:', err && err.message);
   } finally { levelWatchBusy = false; }
@@ -1283,19 +1451,210 @@ function applyGlobalShortcut() {
   return { ok: true };
 }
 ipcMain.handle('shortcut:apply', (e) => (fromApp(e) ? applyGlobalShortcut() : { ok: false }));
+
+// ---- Media keys ----
+// Only while a video is closed with "keep playing" (the page says so with `media:active`), so the keys stay with other apps the rest of the time.
+// Play/pause toggles it; next and previous move through the results of Find Video. Off with Settings › Videos › Media keys.
+const MEDIA_KEYS = { MediaPlayPause: 'toggle', MediaNextTrack: 'next', MediaPreviousTrack: 'previous' };
+let mediaRegistered = false;
+ipcMain.handle('media:active', (e, on) => {
+  if (!fromApp(e)) return false;
+  const want = !!on && loadSettings().mediaKeys !== false;
+  if (want === mediaRegistered) return true;
+  for (const key of Object.keys(MEDIA_KEYS)) {
+    try {
+      if (want) globalShortcut.register(key, () => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('media:key', MEDIA_KEYS[key]); });
+      else globalShortcut.unregister(key);
+    } catch { /* another app has the key: it stays with it */ }
+  }
+  mediaRegistered = want;
+  return true;
+});
 app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* quitting anyway */ } });
 
 ipcMain.handle('settings:get', async () => loadSettings());
-ipcMain.handle('settings:set', async (_e, patch) => saveSettings(patch && typeof patch === 'object' ? patch : {}));
+ipcMain.handle('settings:set', async (_e, patch) => { const r = saveSettings(patch && typeof patch === 'object' ? patch : {}); refreshTrayMenu(); return r; });
 
 // Recolours the native window buttons to match the current theme.
 ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
   if (!/^#[0-9a-f]{6}([0-9a-f]{2})?$/i.test(color || '') || !/^#[0-9a-f]{6}$/i.test(symbolColor || '')) return;
   saveSettings({ overlay: { color, symbolColor } });
   if (mainWindow && process.platform === 'win32' && mainWindow.setTitleBarOverlay) {
-    mainWindow.setTitleBarOverlay({ color, symbolColor, height: 36 });
+    mainWindow.setTitleBarOverlay({ color, symbolColor, height: barHeight() });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Level data kept on this computer. Every per-level request (details, creators, history, packs, custom copies, records, the game server's details)
+// goes through levelCached(): a saved answer that is not too old is returned without asking again, and everything that is asked is logged as always
+// (apiFetch / miscFetch). One file per kind in the user data folder. Settings: levelCache (on unless switched off), levelCacheDays (0 = never expires).
+// ---------------------------------------------------------------------------
+const LEVEL_KINDS = ['detail', 'creators', 'history', 'packs', 'copies', 'records', 'gd'];
+const levelStore = {}; // kind -> { items: Map(key -> { t, v }), loaded, dirty, timer }
+const levelStoreFile = (kind) => path.join(app.getPath('userData'), `level-data-${kind}.json`);
+function lsOf(kind) {
+  const s = levelStore[kind] || (levelStore[kind] = { items: new Map(), loaded: false, dirty: false, timer: null });
+  if (!s.loaded) {
+    s.loaded = true;
+    try {
+      const j = JSON.parse(fs.readFileSync(levelStoreFile(kind), 'utf8'));
+      // (answers far past their expiry are dropped as they are read: an old one is only kept as a fallback for a failed request, and the file never grew smaller before)
+      const days = loadSettings().levelCacheDays === undefined ? 7 : Number(loadSettings().levelCacheDays), oldest = days > 0 ? Date.now() - Math.max(days * 5, 30) * 86400000 : 0;
+      for (const [k, v] of Object.entries((j && j.items) || {})) if (v && typeof v.t === 'number' && 'v' in v && v.t >= oldest) s.items.set(k, v);
+    } catch { /* nothing saved yet */ }
+  }
+  return s;
+}
+function lsWrite(kind, sync) {
+  const s = lsOf(kind);
+  s.dirty = false;
+  const file = levelStoreFile(kind), tmp = `${file}.tmp`, text = JSON.stringify({ v: 1, items: Object.fromEntries(s.items) });
+  if (sync) { try { fs.writeFileSync(tmp, text); fs.renameSync(tmp, file); } catch { /* it is only a cache */ } return; }
+  fs.promises.writeFile(tmp, text).then(() => fs.promises.rename(tmp, file)).catch(() => {});
+}
+function lsDirty(kind) { // written a few seconds after the last change, so a burst of answers is one write
+  const s = lsOf(kind); s.dirty = true;
+  // (the whole file is written each time, so while thousands of levels are being downloaded it waits longer between writes)
+  if (!s.timer) s.timer = setTimeout(() => { s.timer = null; if (s.dirty) lsWrite(kind, false); }, levelDl.running ? 20000 : 3000);
+}
+function lsFlushAll() { for (const k of Object.keys(levelStore)) { const s = levelStore[k]; if (s.timer) { clearTimeout(s.timer); s.timer = null; } if (s.dirty) lsWrite(k, true); } }
+app.on('will-quit', lsFlushAll);
+
+let levelNetCount = 0; // how many answers had to be asked for (the background download paces itself by this)
+// kind, list mode, the id used in the request, an optional extra (a records page), and the function that really asks.
+// opts: force = ask again whatever is saved; staleOk = (default) give an old saved answer if asking fails.
+async function levelCached(kind, mode, id, extra, fetcher, opts = {}) {
+  const st = loadSettings();
+  if (st.levelCache === false) { levelNetCount++; return fetcher(); }
+  const store = lsOf(kind);
+  const key = `${loadApiKey() ? 'k' : 'n'}:${mode === 'platformer' ? 'p' : 'c'}:${id}${extra == null ? '' : `:${extra}`}`; // (signed in or not: what the API returns can differ)
+  const hit = store.items.get(key);
+  const days = st.levelCacheDays === undefined ? 7 : Number(st.levelCacheDays);
+  if (hit && !opts.force && (!opts.valid || opts.valid(hit.v)) && (!(days > 0) || Date.now() - hit.t < days * 86400000)) return hit.v;
+  levelNetCount++;
+  try {
+    const v = await fetcher();
+    store.items.set(key, { t: Date.now(), v }); lsDirty(kind);
+    return v;
+  } catch (err) {
+    if (hit && opts.staleOk !== false) return hit.v;
+    throw err;
+  }
+}
+const LEVEL_LOADERS = {
+  detail: (mode, id, o) => levelCached('detail', mode, id, null, () => apiFetch(ENDPOINTS.levelDetail(id, mode)), o),
+  creators: (mode, id, o) => levelCached('creators', mode, id, null, () => apiFetch(ENDPOINTS.levelCreators(id, mode)), o),
+  history: (mode, id, o) => levelCached('history', mode, id, null, () => apiFetch(ENDPOINTS.levelHistory(id, mode)), o),
+  packs: (mode, id, o) => levelCached('packs', mode, id, null, () => apiFetch(ENDPOINTS.levelPacks(encodeURIComponent(id), mode)), o),
+  copies: (mode, id, o) => {
+    const sid = String(id == null ? '' : id);
+    if (!/^[\w-]{1,64}$/.test(sid)) throw new Error('Invalid level');
+    return levelCached('copies', mode, sid, null, () => apiFetch(ENDPOINTS.customCopies(encodeURIComponent(sid), mode)), o);
+  },
+  recordsPage: (mode, id, page, o) => levelCached('records', mode, id, page || 1, () => apiFetch(ENDPOINTS.levelRecords(id, page || 1, mode)), o),
+  gd: (gdId, o) => levelCached('gd', 'classic', gdId, null, () => fetchGdLevel(gdId), { ...o, valid: (v) => v && v.v >= 2 }), // (a reply saved before coins, versions and the rest were read is asked for again)
+};
+// forgets everything saved about levels (by any id the app uses for them), so the next look asks again
+function levelForget(ids) {
+  const want = new Set((Array.isArray(ids) ? ids : []).map(String).filter(Boolean).slice(0, 200));
+  let n = 0;
+  if (!want.size) return 0;
+  for (const kind of LEVEL_KINDS) {
+    const s = lsOf(kind);
+    for (const key of [...s.items.keys()]) if (want.has(key.split(':')[2])) { s.items.delete(key); n++; s.dirty = true; }
+    if (s.dirty) lsDirty(kind);
+  }
+  for (const gid of want) { const g = Number(gid); if (Number.isInteger(g)) gdLevelCache.delete(g); }
+  return n;
+}
+function levelCacheInfo() {
+  let items = 0, bytes = 0;
+  const kinds = {};
+  for (const kind of LEVEL_KINDS) {
+    const s = lsOf(kind); kinds[kind] = s.items.size; items += s.items.size;
+    try { bytes += fs.statSync(levelStoreFile(kind)).size; } catch { /* not written yet */ }
+  }
+  return { items, bytes, kinds };
+}
+
+// The background download of every level's data: one level at a time, the chosen kinds, slowly (so the API's limit is never the problem).
+const levelDl = { running: false, stop: false, done: 0, total: 0, errors: 0, kinds: [], message: '', startedAt: 0, etaSecs: null };
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+let levelDlSentAt = 0;
+function levelDlSend(force) {
+  const now = Date.now();
+  if (!force && now - levelDlSentAt < 300) return;
+  levelDlSentAt = now;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('levelDl:progress', { ...levelDl });
+}
+async function levelDlRun(list, kinds) {
+  Object.assign(levelDl, { running: true, stop: false, done: 0, total: list.length, errors: 0, kinds, message: '', startedAt: Date.now(), etaSecs: null });
+  levelDlSend(true);
+  let failsInARow = 0, pauses = 0;
+  // time left: a moving average of the time one level takes (levels already saved are quick, ones that are asked for are slow, so a plain average would be wrong for a long time), without the waits for a rate limit
+  let pausedMs = 0, avgMs = 0, lastTick = Date.now();
+  const once = async (fn) => { // one request; a rate limit waits and tries again
+    for (let attempt = 0; ; attempt++) {
+      try { const r = await fn(); failsInARow = 0; return r; }
+      catch (err) {
+        if (err && err.status === 404) return null; // this level has no such data
+        if (err && err.status === 429 && attempt < 2 && !levelDl.stop) { pauses++; levelDl.message = 'The API asked for a pause; waiting a little…'; levelDlSend(true); const w = 30000 * (attempt + 1); pausedMs += w; await sleepMs(w); continue; }
+        levelDl.errors++; failsInARow++;
+        return null;
+      }
+    }
+  };
+  for (const l of list) {
+    if (levelDl.stop || failsInARow >= 8 || pauses >= 6) break;
+    levelDl.message = '';
+    const before = levelNetCount, o = { staleOk: false };
+    for (const kind of kinds) {
+      if (levelDl.stop) break;
+      if (kind === 'gd') { if (l.gd > 0 && loadSettings().gdDetails !== false) await once(() => LEVEL_LOADERS.gd(l.gd, o)); } // (nothing is asked of the game server while GD level details are off)
+      else if (kind === 'records') {
+        for (let page = 1; page <= 50 && !levelDl.stop; page++) {
+          const data = await once(() => LEVEL_LOADERS.recordsPage(l.mode, l.id, page, o));
+          const items = Array.isArray(data) ? data : (data && (data.data || data.records || data.items)) || [];
+          if (items.length < 100) break; // a short page is the last one
+        }
+      } else await once(() => LEVEL_LOADERS[kind](l.mode, l.id, o));
+    }
+    levelDl.done++;
+    if (levelNetCount > before) await sleepMs(350); // only levels that had to be asked for are slowed down
+    const tick = Date.now(), took = Math.max(0, tick - lastTick - pausedMs);
+    lastTick = tick; pausedMs = 0;
+    avgMs = levelDl.done === 1 ? took : avgMs * 0.94 + took * 0.06;
+    levelDl.etaSecs = levelDl.done >= 3 && tick - levelDl.startedAt >= 3000 ? Math.round(((levelDl.total - levelDl.done) * avgMs) / 1000) : null;
+    levelDlSend(false);
+  }
+  levelDl.etaSecs = null;
+  levelDl.running = false;
+  levelDl.message = failsInARow >= 8 ? 'Stopped: the requests kept failing.' : pauses >= 6 ? 'Stopped: the API kept asking for a pause. Try again later.' : levelDl.stop ? 'Stopped.' : '';
+  levelDlSend(true);
+}
+ipcMain.handle('levelCache:info', (e) => (fromApp(e) ? levelCacheInfo() : null));
+ipcMain.handle('levelCache:clear', (e) => {
+  if (!fromApp(e)) return false;
+  for (const kind of LEVEL_KINDS) { const s = lsOf(kind); s.items.clear(); s.dirty = false; if (s.timer) { clearTimeout(s.timer); s.timer = null; } try { fs.unlinkSync(levelStoreFile(kind)); } catch { /* nothing saved */ } }
+  gdLevelCache.clear();
+  return true;
+});
+ipcMain.handle('levelCache:forget', (e, ids) => (fromApp(e) ? levelForget(ids) : 0));
+ipcMain.handle('levelDl:start', (e, payload) => {
+  if (!fromApp(e)) return { ok: false, error: 'Not allowed' };
+  if (levelDl.running) return { ok: false, error: 'It is already running' };
+  if (loadSettings().levelCache === false) return { ok: false, error: 'Turn on “Keep level data” first' };
+  const kinds = LEVEL_KINDS.filter((k) => payload && payload.kinds && payload.kinds[k] === true);
+  const list = ((payload && payload.levels) || []).slice(0, 6000)
+    .filter((l) => l && /^[\w-]{1,64}$/.test(String(l.id)) && (l.mode === 'classic' || l.mode === 'platformer'))
+    .map((l) => ({ id: String(l.id), mode: l.mode, gd: Number(l.gd) > 0 ? Number(l.gd) : 0 }));
+  if (!kinds.length) return { ok: false, error: 'Choose what to download first' };
+  if (!list.length) return { ok: false, error: 'The level lists are not loaded yet' };
+  levelDlRun(list, kinds).catch(() => { levelDl.running = false; levelDlSend(true); });
+  return { ok: true, total: list.length };
+});
+ipcMain.handle('levelDl:stop', (e) => { if (!fromApp(e)) return false; levelDl.stop = true; return true; });
+ipcMain.handle('levelDl:status', (e) => (fromApp(e) ? { ...levelDl } : null));
 
 // The last level list is kept on disk so the next start-up can show it instantly while the live one loads.
 // (It's only reused when you're signed in the same way as when it was saved, so ticks never leak between accounts.)
@@ -1315,12 +1674,8 @@ ipcMain.handle('api:getCachedLevels', async (_e, mode) => {
 ipcMain.handle('api:getChangelog', async (_e, page, mode) => apiFetch(ENDPOINTS.changelog(page || 1, mode)));
 
 ipcMain.handle('api:getPackTiers', async (_e, mode) => apiFetch(ENDPOINTS.packTiers(mode)));
-ipcMain.handle('api:getLevelPacks', async (_e, levelId, mode) => apiFetch(ENDPOINTS.levelPacks(encodeURIComponent(levelId), mode)));
-ipcMain.handle('api:getCustomCopies', async (_e, levelId, mode) => {
-  const id = String(levelId == null ? '' : levelId);
-  if (!/^[\w-]{1,64}$/.test(id)) throw new Error('Invalid level');
-  return apiFetch(ENDPOINTS.customCopies(encodeURIComponent(id), mode));
-});
+ipcMain.handle('api:getLevelPacks', async (_e, levelId, mode) => LEVEL_LOADERS.packs(mode, levelId));
+ipcMain.handle('api:getCustomCopies', async (_e, levelId, mode) => LEVEL_LOADERS.copies(mode, levelId));
 
 // The "Find video" button on a video that can't be shown here: the first video results (up to 10) of YouTube's own search page for the text (no account
 // or key needed). Returns their ids, best match first.
@@ -1349,14 +1704,14 @@ ipcMain.handle('api:getCountry', async (_e, id, mode) => apiFetch(ENDPOINTS.coun
 
 ipcMain.handle('api:getProfile', async (_e, id, mode) => apiFetch(ENDPOINTS.profile(id, mode)));
 
-ipcMain.handle('api:getLevelDetail', async (_e, levelId, mode) => apiFetch(ENDPOINTS.levelDetail(levelId, mode)));
+ipcMain.handle('api:getLevelDetail', async (_e, levelId, mode) => LEVEL_LOADERS.detail(mode, levelId));
 
-ipcMain.handle('api:getLevelCreators', async (_e, levelId, mode) => apiFetch(ENDPOINTS.levelCreators(levelId, mode)));
-ipcMain.handle('api:getLevelHistory', async (_e, levelId, mode) => apiFetch(ENDPOINTS.levelHistory(levelId, mode)));
+ipcMain.handle('api:getLevelCreators', async (_e, levelId, mode) => LEVEL_LOADERS.creators(mode, levelId));
+ipcMain.handle('api:getLevelHistory', async (_e, levelId, mode) => LEVEL_LOADERS.history(mode, levelId));
 
 // One page of records at a time - the renderer drives the paging so it can show
 // records as they arrive, stop when you leave, and load more on request.
-ipcMain.handle('api:getLevelRecordsPage', async (_e, levelId, page, mode) => apiFetch(ENDPOINTS.levelRecords(levelId, page || 1, mode)));
+ipcMain.handle('api:getLevelRecordsPage', async (_e, levelId, page, mode) => LEVEL_LOADERS.recordsPage(mode, levelId, page));
 
 ipcMain.handle('api:getLevelRecords', async (_e, levelId, mode) => {
   let all = [];
@@ -1386,8 +1741,14 @@ ipcMain.handle('api:getSubmissionQueue', async (_e, submissionId, mode) => apiFe
 ipcMain.handle('api:getRequestLog', async () => requestLog);
 // the page loads AREDL's level pictures itself (from the public thumbnails repository); each first load is written to the log
 ipcMain.on('log:pic', (_e, url, ok) => {
-  if (typeof url !== 'string' || !url.startsWith('https://raw.githubusercontent.com/All-Rated-Extreme-Demon-List/Thumbnails/') || url.length > 300) return;
-  logRequest({ kind: 'misc', what: 'AREDL level picture', url, status: ok ? 200 : 404, ok: true, timestamp: Date.now() });
+  if (typeof url !== 'string' || url.length > 300) return;
+  const what = url.startsWith('https://raw.githubusercontent.com/All-Rated-Extreme-Demon-List/Thumbnails/') ? 'AREDL level picture'
+    : url.startsWith('https://cdn.discordapp.com/avatars/') ? 'Player avatar (for a profile card)'
+    : url.startsWith('https://gdbrowser.com/assets/difficulties/') ? 'GD rate picture'
+    : url.startsWith('https://img.youtube.com/vi/') ? 'YouTube thumbnail'
+    : /^https:\/\/flagcdn\.com\/w\d+\/[a-z]{2}\.png$/.test(url) ? 'Country flag (for a profile card)' : null;
+  if (!what) return;
+  logRequest({ kind: 'misc', what, url, status: ok ? 200 : 404, ok: true, timestamp: Date.now() });
 });
 
 ipcMain.handle('api:getSubmissions', async (_e, mode) => apiFetch(ENDPOINTS.submissions(mode), { requireAuth: true }));
@@ -1466,7 +1827,7 @@ ipcMain.handle('auth:setKey', async (_e, key) => {
   if (!trimmed) throw new Error('API key is empty');
   // Verify against the one endpoint we know for certain requires auth.
   const headers = { Accept: 'application/json', Authorization: `Bearer ${trimmed}` };
-  const res = await fetch(ENDPOINTS.notifications, { headers });
+  const res = await fetch(ENDPOINTS.notifications, { headers, signal: AbortSignal.timeout(30000) });
   if (!res.ok) {
     throw new Error(`Key rejected by server (HTTP ${res.status}). Double check it was copied correctly.`);
   }
@@ -1616,6 +1977,7 @@ app.whenReady().then(async () => {
   if (process.platform !== 'darwin') createTray(); // on a Mac the Dock icon does that job: closing the window keeps the app running, clicking the Dock icon brings it back
   setupAutoUpdate();
   applyGlobalShortcut();
+  refreshTrayMenu(); // (also the Dock menu on a Mac)
   powerMonitor.on('resume', () => { logEvent('resume'); setTimeout(repaintMain, 500); }); // after sleep the window can come back grey
   powerMonitor.on('unlock-screen', () => setTimeout(repaintMain, 500));
   if (loadApiKey()) startPolling();
@@ -1652,6 +2014,7 @@ app.on('window-all-closed', () => {
 //   - Moving and resizing are done here: the cursor is read every few milliseconds and the window follows it, so there is no message to the
 //     page between the pointer and the window to make it lag.
 // ---------------------------------------------------------------------------
+let spareP = null;          // a player window made ahead of time (see pPrewarm), taken by the next video that needs one
 const players = new Map();   // id → { id, win, mode, rect, covered, dim, vis, owned, ready, key, lkey, load, gliding, glideEnd }
 let miniWidth = 0, miniGesture = null;
 const MINI_PAD = 48;             // room around the player inside its window in the corner: the grips and the shadow are drawn there (it is see-through)
@@ -1666,17 +2029,38 @@ const cornerOn = () => (loadSettings().videoOnLeave || 'popup') === 'popup';
 const pAlive = (P) => !!P && !!P.win && !P.win.isDestroyed();
 const pSend = (P, ch, d) => { if (pAlive(P)) P.win.webContents.send(ch, d); };
 const toApp = (channel, data) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data); };
-const playerOf = (e) => { for (const P of players.values()) if (pAlive(P) && e.sender === P.win.webContents) return P; return null; };
+const playerOf = (e) => { for (const P of [...players.values(), spareP]) if (pAlive(P) && e.sender === P.win.webContents) return P; return null; };
 const fromApp = (e) => !!mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents;
-const cornerPlayer = () => { for (const P of players.values()) if (P.mode === 'corner') return P; return null; };
 
 // The window is always "on screen" (a page of a window that was never shown counts as hidden, and YouTube then often won't play in it):
 // out of sight it is fully see-through and click-through. `vis` is how opaque it is (0 to 1).
 function pSetVis(P, vis) {
   if (!pAlive(P)) return;
   if (P.swapping && vis > 0) return; // see pSwapBegin: it is revealed when the page says its new layout is on screen
-  if (vis !== P.vis) { P.vis = vis; P.win.setOpacity(vis); P.win.setIgnoreMouseEvents(vis < 1); }
+  if (vis !== P.vis) { clearInterval(P.fadeTimer); P.vis = vis; P.win.setOpacity(vis); P.win.setIgnoreMouseEvents(vis < 1); }
   if (!P.win.isVisible()) P.win.showInactive();
+}
+// Coming into view (a video appearing over its page, a player popping out or in): the window fades in quickly instead of appearing at once.
+// Going out of view stays immediate, so a menu or message that needs the space is never covered. Off with “Reduce animations” and in Lite mode.
+function pFadeIn(P, vis, ms = 150) {
+  if (!pAlive(P)) return;
+  if (P.swapping) return; // (revealed by pSwapEnd)
+  const st = loadSettings();
+  if (P.vis >= vis || P.vis < 0 || st.reduceMotion || st.perf === 'lite') { pSetVis(P, vis); return; }
+  clearInterval(P.fadeTimer);
+  const from = Math.max(P.vis, 0), t0 = Date.now();
+  P.vis = vis; // (the state it is heading for: the callers and pSetVis see the final value)
+  P.win.setIgnoreMouseEvents(vis < 1);
+  if (from === 0) P.win.setOpacity(0);
+  if (!P.win.isVisible()) P.win.showInactive();
+  const step = () => {
+    if (!pAlive(P)) { clearInterval(P.fadeTimer); return; }
+    const k = Math.min(1, (Date.now() - t0) / ms);
+    P.win.setOpacity(from + (vis - from) * (k * (2 - k)));
+    if (k >= 1) clearInterval(P.fadeTimer);
+  };
+  P.fadeTimer = setInterval(step, 16);
+  step();
 }
 // Docked, the window belongs to the app's window (it stays above it but under other apps, and goes with it); popped out, it belongs to nobody.
 function pOwn(P, on) {
@@ -1704,7 +2088,7 @@ function pSwapEnd(P) {
   if (!P.swapping) return;
   P.swapping = false;
   if (!pAlive(P)) return;
-  if (P.mode === 'corner') pSetVis(P, 1); else if (P.mode === 'docked') pSetVis(P, P.covered ? 0 : (P.dim ? 0.5 : 1));
+  if (P.mode === 'corner') pFadeIn(P, 1, 110); else if (P.mode === 'docked') { if (P.covered) pSetVis(P, 0); else pFadeIn(P, P.dim ? 0.5 : 1, 110); }
 }
 function pAwaitPlaced(P, fn) { // fn runs when the page says its layout is drawn (or after a short wait, so it can never stay hidden)
   clearTimeout(P.swapTimer);
@@ -1768,10 +2152,33 @@ const validMedalPart = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{3,60}$/.t
 // where the visible part of a docked video is on the screen (and how the player sits inside that part, for a video partly scrolled out of view).
 // Everything is rounded once, to whole pixels, from the video's own corner: the window and the video inside it then always agree, so the video
 // doesn't shift by a pixel from one frame to the next while the page scrolls.
+// Where the app window's content is, and its zoom: asked of the system at most every 250 ms (and again when the window moves or changes size), not on every
+// frame of a scroll (each ask is a call into the system).
+let mwGeomCache = null;
+function mwGeom(mw) {
+  const now = Date.now();
+  if (!mwGeomCache || mwGeomCache.mw !== mw || now - mwGeomCache.at > 250) mwGeomCache = { mw, at: now, shown: mw.isVisible() && !mw.isMinimized(), cb: mw.getContentBounds(), z: mw.webContents.getZoomFactor() || 1 };
+  return mwGeomCache;
+}
+// A video that is docked over its page stays see-through until its player reports it has something to show (or a few seconds pass), so the page's own
+// picture of the video stays in view and the player fades in over it, rather than a black window appearing first.
+function pInit(P) {
+  P.waitReveal = true;
+  clearTimeout(P.revealTimer);
+  P.revealTimer = setTimeout(() => pReveal(P), 3500);
+  pSend(P, 'mini:init', { ...P.load, id: P.id });
+}
+function pReveal(P) {
+  if (!pAlive(P) || !P.waitReveal) return;
+  P.waitReveal = false; clearTimeout(P.revealTimer);
+  if (P.mode === 'docked') pApplyDocked(P);
+}
 function pDockedGeometry(P) {
   const mw = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-  if (!mw || !mw.isVisible() || mw.isMinimized() || !P.rect) return null;
-  const r = P.rect, c = r.clip, cb = mw.getContentBounds(), z = mw.webContents.getZoomFactor() || 1;
+  if (!mw || !P.rect) return null;
+  const { cb, z, shown } = mwGeom(mw);
+  if (!shown) return null;
+  const r = P.rect, c = r.clip;
   const cx = Math.round(cb.x + r.left * z), cy = Math.round(cb.y + r.top * z);
   const cw = Math.round(r.width * z), ch = Math.round(r.height * z);
   const x0 = Math.max(cx, Math.round(cb.x + (r.left + c.left) * z)), y0 = Math.max(cy, Math.round(cb.y + (r.top + c.top) * z));
@@ -1779,70 +2186,63 @@ function pDockedGeometry(P) {
   if (x1 - x0 < 8 || y1 - y0 < 8) return null;
   return { vis: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }, ox: x0 - cx, oy: y0 - cy, w: cw, h: ch };
 }
-// the whole video (also the part out of view) and how much of it is out of view on each side, for gliding
-const pContentRect = (g) => ({ x: g.vis.x - g.ox, y: g.vis.y - g.oy, w: g.w, h: g.h });
-function pClipOf(g) {
-  const c = { t: g.oy, l: g.ox, r: Math.max(0, g.w - g.ox - g.vis.w), b: Math.max(0, g.h - g.oy - g.vis.h) };
-  return c.t > 0 || c.l > 0 || c.r > 0 || c.b > 0 ? c : null;
-}
 function pApplyDocked(P) {
   if (!pAlive(P) || P.mode !== 'docked' || P.gliding || P.fs) return;
   const g = pDockedGeometry(P);
-  if (!g || P.covered) { pSetVis(P, 0); P.key = ''; P.lkey = ''; return; }
+  if (!g || P.covered) { pSetVis(P, 0); P.key = ''; P.bnds = null; P.lkey = ''; return; }
   const bKey = `${g.vis.x},${g.vis.y},${g.vis.w},${g.vis.h}`;
-  const lKey = `${g.ox},${g.oy},${g.w},${g.h}`;
+  const lKey = `${g.ox},${g.oy},${g.w},${g.h},${g.vis.w},${g.vis.h}`; // (the player is placed as a share of the window, so the window's size counts too)
   pOwn(P, true);
   // Scrolling mostly only moves the window (or changes the part of it in view at the bottom or right), and then the player isn't told anything.
   // When how the video sits inside the window changes too, the player is told before the window changes size and applies it in that same frame.
+  const known = P.bnds || null; // the size this function last gave the window (unknown after anything else changed it)
   if (lKey !== P.lkey) {
-    const b = P.win.getBounds();
+    const b = known ? { width: known.w, height: known.h } : P.win.getBounds();
     const resizing = b.width !== g.vis.w || b.height !== g.vis.h;
     P.lkey = lKey;
-    pSend(P, 'mini:place', { mode: 'docked', ox: g.ox, oy: g.oy, w: g.w, h: g.h, ww: resizing ? g.vis.w : 0, wh: resizing ? g.vis.h : 0, ack: !!P.swapping });
+    pSend(P, 'mini:place', { mode: 'docked', ox: g.ox, oy: g.oy, w: g.w, h: g.h, vw: g.vis.w, vh: g.vis.h, ww: resizing ? g.vis.w : 0, wh: resizing ? g.vis.h : 0, ack: !!P.swapping });
   }
   if (bKey !== P.key) {
     P.key = bKey;
-    P.win.setBounds({ x: g.vis.x, y: g.vis.y, width: g.vis.w, height: g.vis.h });
+    if (known && known.w === g.vis.w && known.h === g.vis.h) P.win.setPosition(g.vis.x, g.vis.y); // only moved: no resize for the system or the page to deal with
+    else P.win.setBounds({ x: g.vis.x, y: g.vis.y, width: g.vis.w, height: g.vis.h });
+    P.bnds = { w: g.vis.w, h: g.vis.h };
   }
-  pSetVis(P, P.dim ? 0.5 : 1);
+  if (P.waitReveal) { pSetVis(P, 0); return; } // (in place, but not shown yet: see pInit)
+  if (P.vis <= 0) pFadeIn(P, P.dim ? 0.5 : 1, 220); else pSetVis(P, P.dim ? 0.5 : 1); // (a video appearing over its page fades in)
 }
-function pToDocked(P) { // over the page's video: straight there, or gliding in from the corner
+// Popping in and out has no glide: the player disappears at once, its size, place and layout are changed while nothing is visible, and it comes back with a
+// short fade when the page says the new layout is drawn (pSwapBegin / pAwaitPlaced / pSwapEnd). Moving a window while it is resized and its page re-laid out
+// could never be made to look right; this cannot show a half-done state.
+function pToDocked(P) { // over the page's video
   const was = P.mode;
-  P.mode = 'docked'; P.key = ''; P.lkey = '';
+  P.mode = 'docked'; P.key = ''; P.bnds = null; P.lkey = '';
   const g = pDockedGeometry(P);
   if (!g || P.covered) { pSetVis(P, 0); return; }
-  if (was === 'corner' && P.vis > 0 && cornerOn()) { // (with the setting off there is no glide or masked swap: the video is simply put over its page)
-    const b = P.win.getBounds();
+  if (was === 'corner' && P.vis > 0 && cornerOn()) { // (with the setting off the video is simply put over its page)
     stopMiniGesture();
-    pGlide(P, { x: b.x + MINI_PAD, y: b.y + MINI_PAD, w: b.width - MINI_PAD * 2, h: b.height - MINI_PAD * 2 }, pContentRect(g), 260, () => { P.key = ''; P.lkey = ''; pSwapBegin(P); pApplyDocked(P); pAwaitPlaced(P, () => pSwapEnd(P)); }, { toClip: pClipOf(g), toDocked: true });
+    pSwapBegin(P);
+    pApplyDocked(P);
+    pAwaitPlaced(P, () => pSwapEnd(P));
   } else pApplyDocked(P);
 }
-function pToCorner(P, instant) { // popped out: glides from the page's video to the corner (or just appears there, e.g. when the app is minimised)
+function pToCorner(P, instant) { // popped out: gone from the page's video at once, then in the corner (also when the app is minimised: it just appears there)
   if (!pAlive(P)) return;
   // one popped-out player at a time
   for (const o of [...players.values()]) if (o !== P && o.mode === 'corner') pDestroy(o, true);
   const to = pwCornerRect();
   const mw = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const away = !mw || mw.isMinimized() || !mw.isVisible();
-  let from = null, fromClip = null;
-  if (P.mode === 'docked' && P.vis > 0 && !instant && !away) {
-    const g = pDockedGeometry(P);
-    if (g) { from = pContentRect(g); fromClip = pClipOf(g); } // the whole video, with the part out of view covered, so it doesn't glide as a squashed piece
-    else { const b = P.win.getBounds(); if (b.width > 40) from = { x: b.x, y: b.y, w: b.width, h: b.height }; }
-  }
-  pSwapEnd(P); P.mode = 'corner'; P.key = ''; P.lkey = ''; P.glideEnd = null; P.gliding = false; P.dim = false; P.covered = false;
+  const wasShown = P.mode === 'docked' && P.vis > 0 && !instant && !away;
+  if (wasShown) pSwapBegin(P); else pSwapEnd(P); // (what is on screen goes at once)
+  P.mode = 'corner'; P.key = ''; P.bnds = null; P.lkey = ''; P.glideEnd = null; P.gliding = false; P.dim = false; P.covered = false;
   pOwn(P, false);
-  pSetVis(P, 1);
+  if (!wasShown) { if (P.vis <= 0) pFadeIn(P, 1, 180); else pSetVis(P, 1); }
   P.win.showInactive();
-  const settle = (swap) => { // the player is told first and applies it in the frame the window gets its final size
-    const nb = miniBoundsOf(to);
-    if (swap) pSwapBegin(P);
-    pSend(P, 'mini:place', { mode: 'corner', ww: nb.width, wh: nb.height, ack: !!swap });
-    P.win.setBounds(nb);
-    if (swap) pAwaitPlaced(P, () => pSwapEnd(P));
-  };
-  if (from) pGlide(P, from, to, 300, () => settle(true), { fromClip, toDocked: false });
-  else settle(false);
+  const nb = miniBoundsOf(to);
+  pSend(P, 'mini:place', { mode: 'corner', ww: nb.width, wh: nb.height, ack: wasShown }); // the player is told first and applies it in the frame the window gets its final size
+  P.win.setBounds(nb);
+  if (wasShown) pAwaitPlaced(P, () => pSwapEnd(P));
 }
 // "Close the player, keep playing": the player shrinks into the page's Popout button (`m.button`, in the page's pixels), or, when that button isn't on screen
 // (`m.down`), drops down below the app at half its size, fading out. The controls, the grips and the video itself disappear at once (`ghost`): only the box with the
@@ -1856,8 +2256,13 @@ function pMinimise(P, m) {
   const from = { x: b.x + MINI_PAD, y: b.y + MINI_PAD, w: b.width - MINI_PAD * 2, h: b.height - MINI_PAD * 2 };
   if (from.w < 40 || from.h < 20) return false;
   let to;
+  // `pill`: the status bar's chip (in the page's pixels): the player is squeezed into exactly its box, and the chip takes over as it arrives
+  const pl = m.pill && typeof m.pill === 'object' ? { left: Number(m.pill.left), top: Number(m.pill.top), width: Number(m.pill.width), height: Number(m.pill.height) } : null;
   const bt = m.button && typeof m.button === 'object' ? { left: Number(m.button.left), top: Number(m.button.top), width: Number(m.button.width), height: Number(m.button.height) } : null;
-  if (bt && Object.values(bt).every(Number.isFinite) && bt.width > 0 && bt.height > 0) {
+  if (pl && Object.values(pl).every(Number.isFinite) && pl.width > 20 && pl.height > 10) {
+    const cb = mw.getContentBounds(), z = mw.webContents.getZoomFactor() || 1;
+    to = { x: Math.round(cb.x + pl.left * z), y: Math.round(cb.y + pl.top * z), w: Math.round(pl.width * z), h: Math.round(pl.height * z) };
+  } else if (bt && Object.values(bt).every(Number.isFinite) && bt.width > 0 && bt.height > 0) {
     const cb = mw.getContentBounds(), z = mw.webContents.getZoomFactor() || 1;
     const w = Math.max(28, Math.round(bt.width * z)), h = Math.max(16, Math.round(w * from.h / from.w));
     to = { x: Math.round(cb.x + (bt.left + bt.width / 2) * z - w / 2), y: Math.round(cb.y + (bt.top + bt.height / 2) * z - h / 2), w, h };
@@ -1878,14 +2283,14 @@ function pMinimise(P, m) {
 }
 function pHide(P) {
   if (!pAlive(P)) return;
-  P.mode = 'hidden'; P.key = ''; P.lkey = '';
+  P.mode = 'hidden'; P.key = ''; P.bnds = null; P.lkey = '';
   pSetVis(P, 0);
 }
 function pDestroy(P, quiet) { // the window goes; it is taken out of the list first so its 'closed' event isn't taken for the person closing it
   if (!P) return;
   players.delete(P.id);
   if (miniGesture && miniGesture.P === P) stopMiniGesture();
-  P.glideEnd = null; P.gliding = false; clearTimeout(P.swapTimer); P.onAck = null;
+  P.glideEnd = null; P.gliding = false; clearTimeout(P.swapTimer); clearInterval(P.fadeTimer); clearTimeout(P.revealTimer); P.onAck = null;
   const w = P.win; P.win = null;
   if (w && !w.isDestroyed()) w.destroy();
   if (quiet) return;
@@ -1910,12 +2315,12 @@ function pFullscreen(P, on) {
     if (!f) return;
     P.fs = null;
     P.win.setBounds(f.bounds);
-    P.key = ''; P.lkey = '';
+    P.key = ''; P.bnds = null; P.lkey = '';
     if (P.mode === 'docked') { P.vis = -1; pApplyDocked(P); }
     else if (P.mode === 'corner') pSend(P, 'mini:place', { mode: 'corner', ww: f.bounds.width, wh: f.bounds.height });
   }
 }
-function pCreate(id) {
+function pBuild() {
   const { w, h, at } = miniPlace();
   const win = new BrowserWindow({
     width: w + MINI_PAD * 2, height: h + MINI_PAD * 2, x: at.x - MINI_PAD, y: at.y - MINI_PAD, show: false, transparent: true, backgroundColor: '#00000000',
@@ -1923,8 +2328,7 @@ function pCreate(id) {
     skipTaskbar: true, alwaysOnTop: true, title: 'AREDL Desktop', focusable: true,
     webPreferences: { preload: path.join(__dirname, 'mini-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false },
   });
-  const P = { id, win, mode: 'hidden', rect: null, covered: false, dim: false, vis: 1, owned: false, ready: false, key: '', lkey: '', load: null, gliding: false, glideEnd: null };
-  players.set(id, P);
+  const P = { id: 0, spare: true, win, mode: 'hidden', rect: null, covered: false, dim: false, vis: 1, owned: false, ready: false, key: '', lkey: '', load: null, gliding: false, glideEnd: null };
   win.setSkipTaskbar(true);
   win.setMenuBarVisibility(false);
   win.setOpacity(0); win.setIgnoreMouseEvents(true); P.vis = 0; win.showInactive(); // on screen but see-through, so the page counts as visible and the video plays
@@ -1942,10 +2346,46 @@ function pCreate(id) {
       mainWindow.webContents.sendInputEvent({ type: 'mouseWheel', x: Math.round((b.x + input.x - cb.x) / z), y: Math.round((b.y + input.y - cb.y) / z), deltaX: input.deltaX || 0, deltaY: input.deltaY || 0, wheelTicksX: num(input.wheelTicksX), wheelTicksY: num(input.wheelTicksY), accelerationRatioX: num(input.accelerationRatioX, 1), accelerationRatioY: num(input.accelerationRatioY, 1), hasPreciseScrollingDeltas: input.hasPreciseScrollingDeltas === true, canScroll: true });
     } catch { /* the page just doesn't scroll */ }
   });
-  win.on('closed', () => { if (players.get(id) === P) { players.delete(id); if (miniGesture && miniGesture.P === P) stopMiniGesture(); P.win = null; toApp('player:closed', { id }); } });
+  win.on('closed', () => {
+    if (spareP === P) spareP = null;
+    if (!P.spare && players.get(P.id) === P) { players.delete(P.id); if (miniGesture && miniGesture.P === P) stopMiniGesture(); P.win = null; toApp('player:closed', { id: P.id }); }
+  });
   win.loadURL(`http://127.0.0.1:${localServerPort}/mini.html`);
   return P;
 }
+// A video needs a player window: the one made ahead of time (already loaded) when there is one, otherwise a new one.
+function pCreate(id) {
+  let P = spareP; spareP = null;
+  const adopted = pAlive(P);
+  if (!adopted) P = pBuild();
+  P.spare = false; P.id = id;
+  players.set(id, P);
+  if (adopted) { const { w, h, at } = miniPlace(); P.win.setBounds(miniBoundsOf({ x: at.x, y: at.y, w, h })); }
+  setTimeout(pPrewarm, 1500); // the next video gets one too
+  return P;
+}
+// Makes the next player window now, out of sight, so a video starts without waiting for a window to be made and its page to load.
+// Only while the corner player is the chosen way to play videos and the app is on screen; no request is made by it.
+function pPrewarm() {
+  if (pAlive(spareP)) { if (!cornerOn()) pDropSpare(); return; }
+  if (!cornerOn() || !localServerPort || app.isQuiting) return;
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized()) return;
+  spareP = pBuild();
+}
+function pDropSpare() { const P = spareP; spareP = null; if (P && P.win && !P.win.isDestroyed()) P.win.destroy(); }
+// Opening a level: a video usually follows, so the connection to YouTube is opened now (the page and the player then start faster) and the
+// next player window is made. It is written to the request log; at most once every few minutes.
+let lastVideoWarm = 0;
+function warmVideo() {
+  pPrewarm();
+  if (Date.now() - lastVideoWarm < 4 * 60 * 1000) return;
+  lastVideoWarm = Date.now();
+  try {
+    session.defaultSession.preconnect({ url: 'https://www.youtube.com', numSockets: 2 });
+    logRequest({ kind: 'misc', what: 'Opened a connection to YouTube ahead of a video', url: 'https://www.youtube.com/', status: 200, ok: true, timestamp: Date.now() });
+  } catch { /* the video just connects when it is asked for */ }
+}
+ipcMain.on('player:warm', (e) => { if (fromApp(e)) warmVideo(); });
 
 // the app: load a video (its window is made if it hasn't one yet), place the window, pop out, send a command to YouTube, close
 ipcMain.handle('player:load', async (e, o) => {
@@ -1971,7 +2411,7 @@ ipcMain.handle('player:load', async (e, o) => {
   let P = players.get(o.id);
   if (!pAlive(P)) P = pCreate(o.id);
   P.load = load;
-  if (P.ready) pSend(P, 'mini:init', { ...load, id: P.id });
+  if (P.ready) pInit(P);
   return true;
 });
 ipcMain.on('player:place', (e, p) => {
@@ -2001,14 +2441,15 @@ ipcMain.on('mini:ready', (e) => { // its page has loaded: it gets the video to s
   const P = playerOf(e);
   if (!P) return;
   P.ready = true;
-  if (P.load) pSend(P, 'mini:init', { ...P.load, id: P.id });
-  P.key = ''; P.lkey = '';
+  if (P.load) pInit(P);
+  P.key = ''; P.bnds = null; P.lkey = '';
   if (P.mode === 'docked') pApplyDocked(P); else if (P.mode === 'corner') pSend(P, 'mini:place', { mode: 'corner' });
 });
 ipcMain.on('mini:state', (e, st) => {
   const P = playerOf(e);
   if (P && st && typeof st === 'object') toApp('player:state', { id: P.id, state: typeof st.state === 'number' ? st.state : null, time: typeof st.time === 'number' ? st.time : null, error: typeof st.error === 'number' ? st.error : null });
 });
+ipcMain.on('mini:revealed', (e) => { const P = playerOf(e); if (P) pReveal(P); });
 ipcMain.on('mini:placed', (e) => { const P = playerOf(e); if (P && P.onAck) P.onAck(); });
 ipcMain.on('mini:glideDone', (e) => { const P = playerOf(e); if (P && P.glideEnd) P.glideEnd(); });
 // Moving and resizing (popped out only): the page says when the pointer went down on the bar or a grip and when it came up; in between the window follows the cursor.
@@ -2076,10 +2517,11 @@ ipcMain.on('mini:return', (e) => {
 });
 // docked videos follow the app when it is moved, resized or brought back
 function pwFollowMainWindow(mw) {
-  ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'show', 'enter-full-screen', 'leave-full-screen'].forEach(ev => mw.on(ev, () => { for (const P of players.values()) { P.key = ''; P.lkey = ''; pApplyDocked(P); } }));
+  ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'minimize', 'show', 'hide', 'enter-full-screen', 'leave-full-screen'].forEach((ev) => mw.on(ev, () => { mwGeomCache = null; }));
+  ['move', 'resize', 'maximize', 'unmaximize', 'restore', 'show', 'enter-full-screen', 'leave-full-screen'].forEach(ev => mw.on(ev, () => { for (const P of players.values()) { P.key = ''; P.bnds = null; P.lkey = ''; pApplyDocked(P); } }));
   mw.on('closed', () => { pDestroyAll(); if (paletteAlive()) paletteWin.destroy(); }); // (a hidden palette window must not outlive the app window)
 }
-function pDestroyAll() { [...players.values()].forEach(P => pDestroy(P, true)); }
+function pDestroyAll() { [...players.values()].forEach(P => pDestroy(P, true)); pDropSpare(); }
 
 let quitSynced = false;
 app.on('before-quit', (e) => {

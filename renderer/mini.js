@@ -6,6 +6,10 @@
   const bar = dock.querySelector('.mp-bar');
   let PAD = 48, vid = null, pingTimer = null, lastTimeSent = 0, lastState = null, host = 'www.youtube.com', triedNoCookie = false, initArgs = null;
 
+  // The app keeps this window see-through until the player has something to show: told here, by YouTube's first report, or after a short wait
+  let revealed = false, revealTimer = 0;
+  const reveal = () => { if (revealed) return; revealed = true; clearTimeout(revealTimer); api.revealed(); };
+
   const post = (obj) => { try { frame.contentWindow.postMessage(JSON.stringify(obj), '*'); } catch { /* not ready */ } };
   const listen = () => post({ event: 'listening', id: 1, channel: 'widget' });
   const command = (func, args) => post({ event: 'command', func, args: args === undefined ? '' : args });
@@ -21,6 +25,7 @@
     document.body.classList.toggle('no-return', !!d.standalone && !d.canReturn); // a player with no page to go back to has no “Back to the level”
     dock.style.setProperty('--poster', d.kind && d.kind !== 'youtube' ? 'none' : `url(https://img.youtube.com/vi/${encodeURIComponent(vid)}/hqdefault.jpg)`);
     initArgs = d; host = 'www.youtube.com'; triedNoCookie = false;
+    revealed = false; clearTimeout(revealTimer); revealTimer = setTimeout(reveal, 3000);
     load();
   });
   function load() {
@@ -30,7 +35,8 @@
     const start = Number(d.time) > 1 ? `&start=${Math.floor(Number(d.time))}` : '';
     frame.src = `https://${host}/embed/${encodeURIComponent(vid)}?origin=${encodeURIComponent(location.origin)}${d.autoplay ? '&autoplay=1' : ''}${start}&enablejsapi=1`;
   }
-  frame.addEventListener('load', () => { if (initArgs && initArgs.kind !== 'youtube') return; listen(); clearInterval(pingTimer); pingTimer = setInterval(listen, 3000); });
+  frame.addEventListener('load', () => { if (initArgs && initArgs.kind !== 'youtube') { setTimeout(reveal, 600); return; } setTimeout(reveal, 900); // (YouTube normally reports sooner)
+    listen(); clearInterval(pingTimer); pingTimer = setInterval(listen, 3000); });
   api.onCmd((c) => command(c.func, c.args));
 
   // YouTube reports where it is and whether it plays, once we've said we're listening; the app is told (the moment about once a second)
@@ -39,6 +45,7 @@
     let d = e.data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
     if (!d) return;
+    reveal(); // the player is up and talking
     let st = null, time = null;
     if (d.event === 'infoDelivery' && d.info) {
       if (typeof d.info.currentTime === 'number') time = d.info.currentTime;
@@ -72,7 +79,14 @@
   // has that size, so the video never shows for a moment at the wrong place inside it (the window and the page are different processes, so the
   // size and the message can't arrive at the same instant). Without a size, or when the window already has it, it is applied at once.
   let pend = null, pendTimer = 0, goQueued = false;
-  const sized = (m) => !(m.ww > 0 && m.wh > 0) || (Math.abs(innerWidth - m.ww) <= 2 && Math.abs(innerHeight - m.wh) <= 2);
+  // Sizes sent here are in screen points, but this page may be zoomed (the app's interface size can reach this window), so 1 px is not always 1 point.
+  // The window's own size is the one thing that is certain, so a docked player is placed as a share of the window (vw × vh points), never in px.
+  // Waiting for the window to get its new size compares scale-free: the window's width and height must have changed by the same factor.
+  const sized = (m) => {
+    if (!(m.ww > 0 && m.wh > 0)) return true;
+    const zw = innerWidth / m.ww, zh = innerHeight / m.wh;
+    return Math.abs(zw - zh) <= 0.01 * Math.max(zw, zh) + 2 / m.ww;
+  };
   // the app is told once the new layout has been drawn (two frames after it is applied), so it can show the window again
   const placed = (m) => { if (m && m.ack) requestAnimationFrame(() => requestAnimationFrame(() => api.placed())); };
   function flush() { clearTimeout(pendTimer); pendTimer = 0; const p = pend; pend = null; if (p) p.run(); }
@@ -90,7 +104,10 @@
     dock.classList.remove('gliding', 'run', 'clip-glide', 'fade', 'ghost');
     if (p.mode === 'docked') {
       dock.classList.add('docked');
-      dock.style.left = -p.ox + 'px'; dock.style.top = -p.oy + 'px'; dock.style.width = p.w + 'px'; dock.style.height = p.h + 'px';
+      if (p.vw > 0 && p.vh > 0) { // as a share of the window
+        const pc = (n, of) => (n / of * 100) + '%';
+        dock.style.left = pc(-p.ox, p.vw); dock.style.top = pc(-p.oy, p.vh); dock.style.width = pc(p.w, p.vw); dock.style.height = pc(p.h, p.vh);
+      } else { dock.style.left = -p.ox + 'px'; dock.style.top = -p.oy + 'px'; dock.style.width = p.w + 'px'; dock.style.height = p.h + 'px'; }
     } else {
       dock.classList.remove('docked');
       dock.style.left = PAD + 'px'; dock.style.top = PAD + 'px';

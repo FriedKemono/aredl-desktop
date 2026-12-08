@@ -14,6 +14,11 @@
       m.value = String(LEVEL_CHECK_MINS.includes(appSettings.newLevelsMins) ? appSettings.newLevelsMins : 30);
       line.classList.toggle('is-off', !n.checked);
     };
+    // media keys (Settings › Videos)
+    const media = $('#mediaKeys');
+    const showMedia = () => { if (media) media.checked = appSettings.mediaKeys !== false; };
+    if (media) media.addEventListener('change', () => { setSetting('mediaKeys', media.checked).then(() => { mediaWanted = null; updateVideoBar(); }); }); // (the keys are registered, or let go, at once)
+    window.refreshExtrasUi = () => { show(); showMedia(); }; // settings changed by the tray menu
     f.addEventListener('change', () => setSetting('notifyFollowed', f.checked));
     n.addEventListener('change', () => { setSetting('notifyNewLevels', n.checked); show(); });
     m.addEventListener('change', () => setSetting('newLevelsMins', Number(m.value)));
@@ -22,7 +27,7 @@
       try { ok = await window.aredl.desktopNotify({ title: 'AREDL Desktop', body: 'Desktop notifications are working.', force: true }); } catch { ok = false; }
       if (!ok) showToast('This system does not show desktop notifications');
     });
-    show();
+    show(); showMedia();
   }
 
   // ---- Settings › Display problems ----
@@ -42,10 +47,16 @@
 
   // A click on a desktop notification brings the app forward (main.js) and says where to go.
   if (window.aredl && window.aredl.onNotifyOpen) {
-    window.aredl.onNotifyOpen((p) => {
-      if (p && p.tab) showTab(p.tab);
-      if (p && p.refresh && typeof loadLevels === 'function') loadLevels(); // new levels: the list is read again so they are there
+    window.aredl.onNotifyOpen(async (p) => {
+      if (!p) return;
+      if (p.refresh && typeof loadLevels === 'function') { try { await loadLevels(); } catch { /* the list shows what it had */ } } // new levels: the list is read again so they are there
+      if (p.levelId != null && typeof jumpToLevel === 'function') jumpToLevel(p.levelId, p.mode || 'classic'); // about one level: it opens
+      else if (p.tab) showTab(p.tab);
     });
+  }
+  // a setting changed in the main process (the tray menu's switches)
+  if (window.aredl && window.aredl.onSettingsPatched) {
+    window.aredl.onSettingsPatched((patch) => { Object.assign(appSettings, patch || {}); if (window.refreshExtrasUi) window.refreshExtrasUi(); });
   }
 
   // ---- Update notice: what the downloaded update contains, before it is installed ----

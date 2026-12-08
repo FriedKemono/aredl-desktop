@@ -60,12 +60,13 @@ const escapeHtml = (str) => str == null ? '' : String(str).replace(/[&<>"']/g, c
 
 // "Full API response" boxes. They used to pretty-print and escape the whole response every time a
 // page loaded - megabytes of text nobody had asked to see. Now the text is only built when the box is opened.
+const CappedMap = Pure.CappedMap; // a Map that keeps only the newest entries, so a long session doesn't pile up in memory
 const rawJsonStore = new Map();
 let rawJsonSeq = 0;
 function rawDetails(summaryHtml, data, attrs = '') {
   const id = String(++rawJsonSeq);
   rawJsonStore.set(id, data);
-  if (rawJsonStore.size > 300) rawJsonStore.delete(rawJsonStore.keys().next().value); // boxes nobody opens don't pile up
+  if (rawJsonStore.size > 100) rawJsonStore.delete(rawJsonStore.keys().next().value); // boxes nobody opens don't pile up
   return `<details class="debug-info"${attrs} data-raw="${id}"><summary>${summaryHtml}</summary><div class="raw-json"></div></details>`;
 }
 document.addEventListener('toggle', (e) => {
@@ -124,12 +125,59 @@ async function copyText(text, label, { silent = false } = {}) {
 // ---------------------------------------------------------------------------
 // Tabs
 // ---------------------------------------------------------------------------
+// A page that swaps its content for a loading note keeps its height until the new content is in, then eases to the new height.
+// (It used to collapse to the size of the note, and everything jumped when the content arrived.)
+function holdTab(from) { return holdHeight(from && from.closest ? from.closest('.tab') : null); }
+function holdHeight(tab) {
+  if (!tab) return () => {};
+  const held = tab.offsetHeight;
+  if (!(held > 0)) return () => {};
+  clearTimeout(tab._easeTimer);
+  tab.style.transition = 'none'; tab.style.minHeight = `${held}px`;
+  let done = false, safety = 0;
+  const release = () => {
+    if (done) return; done = true; clearTimeout(safety);
+    requestAnimationFrame(() => {
+      const quiet = document.body.classList.contains('no-motion') || document.body.classList.contains('lite') || window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      tab.style.minHeight = '';
+      const natural = tab.offsetHeight;
+      if (quiet || natural >= held - 1) { tab.style.transition = ''; return; }
+      tab.style.minHeight = `${held}px`; void tab.offsetHeight; // (shorter than before: shrink to it instead of snapping)
+      tab.style.transition = 'min-height .26s cubic-bezier(.2,.8,.2,1)';
+      tab.style.minHeight = `${natural}px`;
+      tab._easeTimer = setTimeout(() => { tab.style.minHeight = ''; tab.style.transition = ''; }, 300);
+    });
+  };
+  safety = setTimeout(release, 8000);
+  return release;
+}
+// ...for the loaders that show a `.state` note: the height is given back when the note is hidden (loaded) or turns into an error
+function holdUntilLoaded(stateEl) {
+  const release = holdTab(stateEl);
+  const obs = new MutationObserver(() => {
+    if (stateEl.style.display === 'none' || stateEl.classList.contains('error')) { obs.disconnect(); release(); }
+  });
+  obs.observe(stateEl, { attributes: true, attributeFilter: ['style', 'class'] });
+  setTimeout(() => obs.disconnect(), 9000);
+  return release;
+}
+
+let listTabScroll = null; // where the Demon List and its level panel were scrolled to when another tab was opened
 function showTab(name) {
+  const leaving = document.body.dataset.tab;
+  if (leaving === 'list' && name !== 'list') {
+    const l = document.getElementById('list'), d = document.getElementById('detailInner');
+    if (l && d && l.clientHeight) listTabScroll = { list: l.scrollTop, detail: d.scrollTop };
+  }
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === `tab-${name}`));
   if (name !== 'list') abortRecords(); // stop fetching records for a level you're no longer looking at
   else renderRecordsFooter();
   document.body.dataset.tab = name;
+  if (name === 'list' && leaving !== 'list' && listTabScroll) { // (a hidden tab forgets its scroll: it is put back, as far as the content is long enough)
+    const put = () => { const l = document.getElementById('list'), d = document.getElementById('detailInner'); if (l && listTabScroll) l.scrollTop = listTabScroll.list; if (d && listTabScroll) d.scrollTop = listTabScroll.detail; };
+    put(); requestAnimationFrame(put);
+  }
   if (name === 'settings' && window.refreshTransferChoices) window.refreshTransferChoices();
   if (name === 'settings' && window.fx && fx.onSettingsShown) fx.onSettingsShown();
   pauseAllVideos(); // whatever was playing on the tab we're leaving is no longer visible
@@ -401,7 +449,7 @@ function formatRelativeTime(date) {
 let appSettings = {};
 // Sliders fire dozens of times a second while you drag them; writing settings.json on every tick is wasted work,
 // so these keys are gathered up and written once the handle settles (everything else is still saved straight away).
-const SOFT_SETTING_KEYS = new Set(['radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity']);
+const SOFT_SETTING_KEYS = new Set(['recentLevels', 'radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity']);
 let softPatch = null, softTimer = null;
 function flushSoftSettings() {
   clearTimeout(softTimer); softTimer = null;
@@ -435,12 +483,27 @@ $('#showRawToggle').addEventListener('change', () => {
 });
 applyRawVisibility();
 
+// Settings › GD level details: on unless switched off. Nothing is requested from the game server while it is off.
+const gdDetailsOn = () => appSettings.gdDetails !== false;
+// Settings › Extended level info: off unless switched on. It only adds to the GD level details card (the same reply), so it asks for nothing more.
+const gdExtendedOn = () => appSettings.gdExtended === true;
+$('#gdExtendedToggle').addEventListener('change', () => {
+  setSetting('gdExtended', $('#gdExtendedToggle').checked);
+  refreshGdZones();
+});
+$('#gdDetailsToggle').addEventListener('change', () => {
+  setSetting('gdDetails', $('#gdDetailsToggle').checked);
+  refreshGdZones();
+});
+
 // Settings › Advanced: the developer options and the request log are shown only while this is on (off by default).
 function applyAdvancedVisibility() {
   const show = appSettings.showAdvanced === true;
   document.querySelectorAll('#tab-settings .adv-only').forEach(n => { n.hidden = !show; });
   const t = document.getElementById('showAdvanced');
   if (t) t.checked = show;
+  const tab = document.getElementById('tab-settings');
+  if (show && tab && tab.classList.contains('active') && typeof renderApiLog === 'function') { try { apiLogListsDirty = true; apiLogFull = true; renderApiLog(); } catch { /* the log is drawn when Settings is next opened */ } }
 }
 function showAdvancedSettings(on) { setSetting('showAdvanced', !!on); applyAdvancedVisibility(); }
 $('#showAdvanced').addEventListener('change', () => { showAdvancedSettings($('#showAdvanced').checked); });
@@ -459,6 +522,7 @@ const THEMES = [
   { id: 'violet',   name: 'Violet',   bg: '#0b0912', bg2: '#110e1b', panel: '#171324', border: '#2a2340', text: '#f1eefc', dim: '#b4aeca', faint: '#8d86a8', accent: '#a855f7', on: '#14041f' },
   { id: 'glass',    name: 'Glass',    bg: '#090b13', bg2: '#10131d', panel: '#171b28', border: 'rgba(255,255,255,.22)', text: '#f7f8ff', dim: '#b9c2da', faint: '#929cb7', accent: '#7dd3fc', on: '#04121c', glass: true },
   { id: 'adaptive', name: 'Adaptive Glass', bg: '#090b13', bg2: '#10131d', panel: '#171b28', border: 'rgba(255,255,255,.22)', text: '#f7f8ff', dim: '#b9c2da', faint: '#8d98b4', accent: '#7dd3fc', on: '#0b0e16', glass: true, adaptive: true },
+  { id: 'light',    name: 'Light',    bg: '#f2f2f6', bg2: '#ffffff', panel: '#ffffff', border: '#d8d8e0', text: '#17171c', dim: '#55555f', faint: '#7b7b87', accent: '#d45500', on: '#ffffff', light: true },
   { id: 'crimson',  name: 'Crimson',  bg: '#0e0809', bg2: '#150c0e', panel: '#1b1012', border: '#33191d', text: '#f6eced', dim: '#bfacaf', faint: '#9e8186', accent: '#ef4444', on: '#1f0505' },
 ];
 
@@ -480,6 +544,14 @@ function renderThemePicker(activeId) {
     </button>`).join('');
 }
 
+// The theme to show: the picked one, or with “Match the system” the Light theme in light mode (and the picked one, or Default if that is Light, in dark mode).
+const systemLight = window.matchMedia('(prefers-color-scheme: light)');
+function themeToApply() {
+  const picked = appSettings.theme || 'default';
+  if (!appSettings.themeAuto) return picked;
+  return systemLight.matches ? 'light' : (picked === 'light' ? 'default' : picked);
+}
+systemLight.addEventListener('change', () => { if (appSettings.themeAuto) applyTheme(themeToApply()); });
 function applyTheme(id) {
   const t = THEMES.find(x => x.id === id) || THEMES[0];
   const root = document.documentElement.style;
@@ -494,6 +566,9 @@ function applyTheme(id) {
   root.setProperty('--on-accent', t.on);
   root.setProperty('--accent-soft', hexToRgba(t.accent, 0.14));
   root.setProperty('--accent-soft2', hexToRgba(t.accent, 0.28));
+  root.setProperty('--ov', t.light ? '0,0,0' : '255,255,255');
+  document.documentElement.style.colorScheme = t.light ? 'light' : 'dark';
+  document.body.classList.toggle('light', !!t.light);
   document.body.classList.toggle('glassy', !!t.glass);
   state.adaptive = !!t.adaptive;
   document.body.classList.toggle('adaptive', state.adaptive);
@@ -511,7 +586,7 @@ $('#themePicker').addEventListener('click', (e) => {
   const card = e.target.closest('[data-theme-id]');
   if (!card) return;
   setSetting('theme', card.dataset.themeId);
-  applyTheme(card.dataset.themeId);
+  applyTheme(themeToApply());
 });
 
 // ---------------------------------------------------------------------------
@@ -904,6 +979,7 @@ window.addEventListener('blur', () => navDragEnd(false));
     const match = (text) => { const t = norm(text); return terms.every(w => t.includes(w)); };
     const cards = [...root.querySelectorAll(':scope > .settings-card, :scope > .api-logs > .settings-card')];
     const heads = [...root.querySelectorAll(':scope > .settings-section')];
+    root.classList.toggle('searching', terms.length > 0); // while searching, folded categories show what matches
     root.querySelectorAll('.search-hide').forEach(el => el.classList.remove('search-hide'));
     if (!terms.length) { none.hidden = true; return; }
     const shown = new Set();
@@ -921,6 +997,15 @@ window.addEventListener('blur', () => navDragEnd(false));
         visible = !unavailable(card) && match(card.textContent);
       }
       if (visible) shown.add(card); else card.classList.add('search-hide');
+      if (visible) card.querySelectorAll('.setting-lines').forEach(box => { // a sub-category title stays only while a line under it shows
+        let sep = null, any = false;
+        const close = () => { if (sep && !any) sep.classList.add('search-hide'); };
+        box.querySelectorAll('.setting-sep, .setting-line').forEach(n => {
+          if (n.classList.contains('setting-sep')) { close(); sep = n; any = false; }
+          else if (!n.classList.contains('search-hide') && !unavailable(n)) any = true;
+        });
+        close();
+      });
     });
     // a section heading stays only while some card under it is still showing
     heads.forEach(hd => {
@@ -940,6 +1025,43 @@ window.addEventListener('blur', () => navDragEnd(false));
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && root.classList.contains('active')) { e.preventDefault(); input.focus(); input.select(); }
   });
+})();
+
+// ---- Settings categories fold: click a heading to hide or show the cards under it ----
+(function settingsFold() {
+  const root = $('#tab-settings');
+  const heads = [...root.querySelectorAll(':scope > .settings-section')];
+  const under = (hd) => { const out = []; for (let n = hd.nextElementSibling; n && !n.classList.contains('settings-section'); n = n.nextElementSibling) out.push(n); return out; };
+  function setFolded(hd, folded) {
+    hd.classList.toggle('folded', folded);
+    hd.setAttribute('aria-expanded', folded ? 'false' : 'true');
+    under(hd).forEach(n => n.classList.toggle('section-folded', folded));
+  }
+  heads.forEach(hd => {
+    const label = document.createElement('span');
+    label.className = 'ss-label'; label.textContent = hd.textContent;
+    hd.textContent = '';
+    const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chev.setAttribute('viewBox', '0 0 20 20'); chev.setAttribute('fill', 'none'); chev.setAttribute('stroke', 'currentColor');
+    chev.setAttribute('stroke-width', '2.4'); chev.setAttribute('stroke-linecap', 'round'); chev.setAttribute('stroke-linejoin', 'round'); chev.setAttribute('aria-hidden', 'true');
+    chev.classList.add('ss-chev');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M5 7.5l5 5 5-5');
+    chev.appendChild(path);
+    hd.append(chev, label);
+    hd.setAttribute('role', 'button'); hd.setAttribute('tabindex', '0'); hd.setAttribute('aria-expanded', 'true');
+    hd.addEventListener('click', () => setFolded(hd, !hd.classList.contains('folded')));
+    hd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFolded(hd, !hd.classList.contains('folded')); } });
+  });
+  // something inside a folded category has to be shown (a command palette result, a tour step): its category opens first
+  window.unfoldSettingsFor = (el) => {
+    if (!el || !el.closest) return;
+    let top = el.closest('#tab-settings > *');
+    if (!top || !top.classList.contains('section-folded')) return;
+    for (let n = top.previousElementSibling; n; n = n.previousElementSibling) {
+      if (n.classList.contains('settings-section')) { setFolded(n, false); return; }
+    }
+  };
 })();
 
 // ---- Export / import: settings and the lists you keep (the checking happens in the main process: settings-transfer.js) ----
@@ -1171,7 +1293,7 @@ function applyAccentOverride() {
 }
 $('#accentCustom').addEventListener('input', () => { appSettings.accentCustom = $('#accentCustom').value; applyAccentOverride(); });
 $('#accentCustom').addEventListener('change', () => setSetting('accentCustom', $('#accentCustom').value));
-$('#accentReset').addEventListener('click', () => { setSetting('accentCustom', null); applyTheme(appSettings.theme || 'default'); });
+$('#accentReset').addEventListener('click', () => { setSetting('accentCustom', null); applyTheme(themeToApply()); });
 
 function applyRadius() {
   const v = Number.isFinite(appSettings.radius) ? appSettings.radius : 14;
@@ -1180,6 +1302,29 @@ function applyRadius() {
   $('#radiusOut').textContent = v + 'px';
 }
 $('#radiusSlider').addEventListener('input', () => { setSetting('radius', Number($('#radiusSlider').value)); applyRadius(); });
+$('#themeAuto').addEventListener('change', () => { setSetting('themeAuto', $('#themeAuto').checked); applyTheme(themeToApply()); });
+
+// Interface size: everything in the window scaled (70–160%). The window itself keeps its size; other windows (corner player, search) stay at 100%.
+const UI_SCALE_MIN = 70, UI_SCALE_MAX = 160;
+function uiScaleNow() { const v = Number(appSettings.uiScale); return Number.isFinite(v) ? Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, Math.round(v))) : 100; }
+function applyUiScale() {
+  const v = uiScaleNow();
+  $('#uiScaleSlider').value = v;
+  $('#uiScaleOut').textContent = v + '%';
+  document.documentElement.style.setProperty('--ui-zoom', String(v / 100)); // lets the title bar keep the system's window buttons clear
+  try { window.aredl.setZoom(v / 100); } catch { /* the window keeps its size */ }
+}
+// The size is applied when the slider is let go, not while it is dragged: rescaling the window under the pointer makes the slider impossible to steer.
+$('#uiScaleSlider').addEventListener('input', () => { $('#uiScaleOut').textContent = $('#uiScaleSlider').value + '%'; });
+$('#uiScaleSlider').addEventListener('change', () => { setSetting('uiScale', Number($('#uiScaleSlider').value)); applyUiScale(); });
+document.addEventListener('keydown', (e) => { // Ctrl/Cmd and + or − change the size, 0 sets it back
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const step = (e.key === '+' || e.key === '=') ? 5 : e.key === '-' || e.key === '_' ? -5 : e.key === '0' ? 0 : null;
+  if (step === null) return;
+  e.preventDefault();
+  setSetting('uiScale', step === 0 ? 100 : Math.min(UI_SCALE_MAX, Math.max(UI_SCALE_MIN, uiScaleNow() + step)));
+  applyUiScale();
+});
 
 function applyDensity() {
   document.body.classList.toggle('compact', appSettings.density === 'compact');
@@ -1284,6 +1429,7 @@ $('#startTabSelect').addEventListener('change', () => setSetting('startTab', $('
 $('#followMinsSelect').addEventListener('change', () => { setSetting('followMins', Number($('#followMinsSelect').value)); restartFollowTimer(); renderFollowed(); });
 
 function applyAppearance() {
+  applyUiScale();
   applyAccentOverride();
   applyRadius();
   applyDensity();
@@ -1303,6 +1449,9 @@ async function initSettings() {
   try { customBg = await window.aredl.bgInfo(); } catch { /* no custom backdrop */ }
   if (customBg.on) setPageBackground(null); // a chosen backdrop shows from the start, before any level is opened
   applyRawVisibility();
+  $('#gdDetailsToggle').checked = gdDetailsOn();
+  $('#gdExtendedToggle').checked = gdExtendedOn();
+  $('#statusDockToggle').checked = appSettings.showStatusDock !== false;
   applyAdvancedVisibility();
   $('#adaptiveTint').value = Number.isFinite(appSettings.adaptiveTint) ? appSettings.adaptiveTint : 30;
   $('#adaptiveMethod').value = appSettings.adaptiveMethod === 'vivid' ? 'vivid' : 'gamma';
@@ -1320,7 +1469,10 @@ async function initSettings() {
   $('#dateDpOut').textContent = `${dpNow} dp`;
   $('#favSortBy').value = appSettings.favSort || 'category';
   $('#navNoTitlebar').hidden = document.body.classList.contains('top-bar-capable');
-  applyTheme(appSettings.theme || 'default');
+  $('#themeAuto').checked = !!appSettings.themeAuto;
+  renderToolPicker();
+  refreshLevelTools();
+  applyTheme(themeToApply());
   if (document.body.classList.contains('top-bar-capable')) {
     $('#navTopWrap').hidden = false;
     $('#navTopToggle').checked = !!appSettings.navTop;
@@ -1353,7 +1505,19 @@ const modeLabel = (m) => (m === 'platformer' ? 'Platformer' : 'Classic');
 const modeStore = Object.fromEntries(MODES.map(m => [m, { levels: [], completedIds: new Set(), completionField: null, loaded: false, loading: null }]));
 const tabModes = { list: 'classic', favourites: 'all', followed: 'classic', personal: 'classic', profile: 'classic', submissions: 'all', changelog: 'classic', leaderboard: 'classic', packs: 'classic' }; // 'all' = both lists together (only Favourites and Submissions offer it)
 const levelsOf = (mode) => modeStore[mode || 'classic'].levels;
-const levelOf = (mode, levelId) => levelsOf(mode).find(l => String(l.level_id) === String(levelId));
+// A level by its id. It was a search through the whole list every time, and screens that show many levels (favourites, profiles, records) asked for each one;
+// now the ids are indexed once per list (rebuilt when the list is replaced or changes length).
+const levelIndexByMode = {};
+function levelOf(mode, levelId) {
+  const list = levelsOf(mode), key = mode || 'classic';
+  let c = levelIndexByMode[key];
+  if (!c || c.list !== list || c.len !== list.length) {
+    const map = new Map();
+    for (const l of list) { const k = String(l.level_id); if (!map.has(k)) map.set(k, l); }
+    c = levelIndexByMode[key] = { list, len: list.length, map };
+  }
+  return c.map.get(String(levelId));
+}
 const anyLevel = (levelId) => levelOf('classic', levelId) || levelOf('platformer', levelId); // a level id only ever belongs to one list
 const modeOfLevel = (l) => (l && (l._mode || l.mode)) || 'classic';
 function tagMode(levels, mode) { // remember which list a level came from, without it showing up in JSON dumps
@@ -1488,31 +1652,49 @@ $('#signOutBtn').addEventListener('click', async () => {
 // ---------------------------------------------------------------------------
 // API request log
 // ---------------------------------------------------------------------------
+let apiLogListsDirty = true; // the request log lists need drawing again
 let apiLog = [];   // requests to api.aredl.net
 let miscLog = [];  // everything else the app contacts (song names...)
 
-// keep the requests/min figure moving while Settings is open
+// The request log lives in Settings › Advanced: nothing of it is drawn while that is switched off (it used to be built in full for nothing).
+const requestLogShown = () => appSettings.showAdvanced === true;
+let apiLogFull = true; // the lists are drawn from scratch (otherwise only the requests that arrived since are added)
+let logSeq = 0;
+const logDrawn = { api: 0, misc: 0 };
+const setHtmlIfChanged = (box, html) => { if (box.dataset.html !== html) { box.dataset.html = html; box.innerHTML = html; } }; // (an unchanged block is left alone, so nothing is laid out again)
+
+// keep the requests/min figure moving while Settings is open and the log is showing
 setInterval(() => {
   const tab = document.getElementById('tab-settings');
-  if (tab && tab.classList.contains('active')) renderApiLog();
+  if (tab && tab.classList.contains('active') && !document.hidden && requestLogShown()) renderApiLog();
 }, 5000);
 
-// Every level the app knows, from both lists (a log line can be about either).
-function allKnownLevels() {
-  const out = [];
-  ['classic', 'platformer'].forEach(m => { try { levelsOf(m).forEach(l => out.push(l)); } catch { /* list not loaded */ } });
-  return out;
-}
 // A level written in a URL (its game id, an internal id, or a game id with _2p) -> its name.
+// (the log asks this for every row, so the lookups come from an index that is rebuilt only when a level list changes)
+let nameIndex = null;
+function levelIndex() {
+  const lists = ['classic', 'platformer'].map(m => { try { return levelsOf(m); } catch { return []; } });
+  const stamp = lists.map(l => `${l.length}`).join('/');
+  if (nameIndex && nameIndex.lists[0] === lists[0] && nameIndex.lists[1] === lists[1] && nameIndex.stamp === stamp) return nameIndex;
+  const byRef = new Map(), songs = new Map();
+  lists.forEach(list => list.forEach(l => {
+    if (l.level_id != null && !byRef.has(String(l.level_id))) byRef.set(String(l.level_id), l);
+    if (l.id != null && !byRef.has(String(l.id))) byRef.set(String(l.id), l);
+    if (l.song != null) { const k = String(l.song); if (!songs.has(k)) songs.set(k, new Set()); songs.get(k).add(l.name); }
+  }));
+  nameIndex = { lists, stamp, byRef, songs };
+  return nameIndex;
+}
 function levelNameFromRef(ref) {
-  const raw = decodeURIComponent(String(ref));
+  let raw = String(ref);
+  try { raw = decodeURIComponent(raw); } catch { /* keep it as written */ }
   const two = /_2p$/i.test(raw), id = raw.replace(/_2p$/i, '');
-  const l = allKnownLevels().find(x => String(x.level_id) === id || String(x.id) === id);
+  const l = levelIndex().byRef.get(id);
   return l ? `${l.name}${two ? ' (2P)' : ''}` : `level ${id}`;
 }
 // A song id -> the levels that use it ("Level A", "Level A and Level B", "Level A and 3 more").
 function levelNamesForSong(songId) {
-  const names = [...new Set(allKnownLevels().filter(l => String(l.song) === String(songId)).map(l => l.name))];
+  const names = [...(levelIndex().songs.get(String(songId)) || [])];
   if (!names.length) return '';
   return names.length === 1 ? names[0] : names.length === 2 ? `${names[0]} and ${names[1]}` : `${names[0]} and ${names.length - 1} more`;
 }
@@ -1552,6 +1734,7 @@ function describeMisc(e) {
   if (!text) { try { text = `Contacted ${new URL(e.url).hostname}`; } catch { return 'Request'; } }
   let m;
   if ((m = text.match(/song (\d+)/))) { const lv = levelNamesForSong(m[1]); if (lv) text = text.replace(`song ${m[1]}`, `song ${m[1]} (${lv})`); }
+  if ((m = text.match(/level (\d+) details/))) { const nm = levelNameFromRef(m[1]); if (!/^level /.test(nm)) text = text.replace(`level ${m[1]} details`, `${nm} details`); }
   if (/^AREDL level picture/.test(text) && (m = String(e.url).match(/\/(?:levels|cards|full|thumbs?)\/([^/.?]+)\.[a-z]+/i))) {
     const nm = levelNameFromRef(m[1]);
     if (!/^level /.test(nm)) text = `AREDL level picture · ${nm}`;
@@ -1566,13 +1749,21 @@ const LOG_PLACES = [
   { id: 'newgrounds', name: 'Newgrounds', hosts: ['www.newgrounds.com', 'newgrounds.com'], limit: null, note: 'Not published' },
   { id: 'gd', name: 'Geometry Dash server', hosts: ['www.boomlings.com', 'boomlings.com'], limit: null, note: 'Not published' },
   { id: 'youtube', name: 'YouTube search', hosts: ['www.youtube.com', 'youtube.com'], limit: null, note: 'Not published' },
+  { id: 'ytpics', name: 'YouTube thumbnails', hosts: ['img.youtube.com'], limit: null, note: 'Not published' },
+  { id: 'flags', name: 'Country flags', hosts: ['flagcdn.com'], limit: null, note: 'Not published' },
   { id: 'google', name: 'Google Drive sync', hosts: ['www.googleapis.com', 'oauth2.googleapis.com', 'accounts.google.com'], limit: { count: 12000, ms: 60000, unit: 'minute' }, note: '12,000 per minute' },
   { id: 'github', name: 'GitHub (updates)', hosts: ['api.github.com', 'github.com'], limit: { count: 60, ms: 3600000, unit: 'hour', onlyHost: 'api.github.com' }, note: '60 per hour' },
 ];
+const placeCache = new Map(); // address -> place (the log is looked through often; parsing every address again each time was slow)
 function placeOf(e) {
+  const hit = placeCache.get(e.url);
+  if (hit) return hit;
   let host = '';
   try { host = new URL(e.url).hostname; } catch { /* no url */ }
-  return LOG_PLACES.find(p => p.hosts.includes(host)) || { id: `host:${host}`, name: host || 'Other', hosts: [host], limit: null, note: 'Not published' };
+  const place = LOG_PLACES.find(p => p.hosts.includes(host)) || { id: `host:${host}`, name: host || 'Other', hosts: [host], limit: null, note: 'Not published' };
+  if (placeCache.size > 3000) placeCache.clear();
+  placeCache.set(e.url, place);
+  return place;
 }
 
 // When a place answers 429 (too many requests), the number of its requests that went through in that period (a minute, or the place's own published period) is kept as its limit.
@@ -1609,16 +1800,30 @@ function logRowHtml(e, reason) {
         <span class="api-log-status">${escapeHtml(e.status ?? 'ERR')}</span>
         <span class="api-log-body">
           <span class="api-log-reason">${escapeHtml(reason)}</span>
+          ${e.detail ? `<span class="api-log-detail">${escapeHtml(e.detail)}</span>` : ''}
           <span class="api-log-url">${escapeHtml(e.url)}</span>
         </span>
       </div>`;
 }
 const failedCount = (list) => list.filter(e => !e.ok).length;
 
+// the most requests in a minute that went through, per place, kept between sessions: updated when Settings opens even while the log is not showing
+function updateRatePeaks(all, ts) {
+  const hits = rateHits(), peaks = ratePeaks(), newPeaks = {};
+  LOG_PLACES.forEach(p => {
+    if (p.limit || hits[p.id]) return;
+    const mine = all.filter(e => placeOf(e).id === p.id);
+    if (!mine.length || mine.some(e => e.rlLimit != null)) return;
+    const sess = Pure.peakPerMinute(mine, ts), kept = peaks[p.id] && Number.isFinite(peaks[p.id].count) ? peaks[p.id].count : 0;
+    if (sess > kept) newPeaks[p.id] = { count: sess, at: Date.now() };
+  });
+  if (Object.keys(newPeaks).length) setSetting('rateLimitPeaks', Object.assign({}, peaks, newPeaks));
+}
 function renderApiLog() {
   const now = Date.now();
-  const ts = (e) => new Date(e.timestamp).getTime();
+  const ts = (e) => (e._t !== undefined ? e._t : (e._t = new Date(e.timestamp).getTime()));
   const all = apiLog.concat(miscLog); // the figures on the top card count both logs together
+  if (!requestLogShown()) { apiLogListsDirty = true; apiLogFull = true; return; }
   const rate = document.getElementById('apiRate');
   const byPlace = appSettings.logByPlace === true;
   const stat = (list) => ({
@@ -1630,19 +1835,19 @@ function renderApiLog() {
   if (rate) {
     if (!byPlace) {
       const t = stat(all);
-      rate.innerHTML = `<span class="rate-pill strong">${t.min} requests/min</span>
+      setHtmlIfChanged(rate, `<span class="rate-pill strong">${t.min} requests/min</span>
         <span class="rate-pill">${t.avg5.toFixed(1)}/min avg (5 min)</span>
         <span class="rate-pill">${t.total} this session</span>
-        ${t.limited ? `<span class="rate-pill warn">${t.limited} rate-limited (429)</span>` : ''}`;
+        ${t.limited ? `<span class="rate-pill warn">${t.limited} rate-limited (429)</span>` : ''}`);
     } else {
       const groups = new Map();
       all.forEach(e => { const p = placeOf(e); if (!groups.has(p.id)) groups.set(p.id, { place: p, list: [] }); groups.get(p.id).list.push(e); });
-      rate.innerHTML = groups.size ? [...groups.values()].sort((a, b) => b.list.length - a.list.length).map(({ place, list }) => {
+      setHtmlIfChanged(rate, groups.size ? [...groups.values()].sort((a, b) => b.list.length - a.list.length).map(({ place, list }) => {
         const t = stat(list);
         return `<div class="rate-place${t.limited ? ' warn' : ''}"><span class="rate-place-name">${escapeHtml(place.name)}</span>
           <span class="rate-place-now"><b>${t.min}</b>/min</span>
           <span class="rate-place-sub">${t.avg5.toFixed(1)}/min avg · ${t.total} this session${t.limited ? ` · ${t.limited} rate-limited` : ''}</span></div>`;
-      }).join('') : '<span class="dim">No requests yet.</span>';
+      }).join('') : '<span class="dim">No requests yet.</span>');
     }
   }
   renderRateLimits(all, now, ts);
@@ -1650,14 +1855,24 @@ function renderApiLog() {
   const capA = document.getElementById('apiLogCount'), capM = document.getElementById('miscLogCount');
   if (capA) capA.textContent = sum(apiLog);
   if (capM) capM.textContent = sum(miscLog);
-  const list = apiLog.slice().reverse();
-  $('#apiLogList').innerHTML = list.length
-    ? list.map(e => logRowHtml(e, describeRequest(e.url) || 'Request')).join('')
-    : '<div class="dim">No requests yet.</div>';
-  const mlist = miscLog.slice().reverse();
-  $('#miscLogList').innerHTML = mlist.length
-    ? mlist.map(e => logRowHtml(e, describeMisc(e))).join('')
-    : '<div class="dim">Nothing yet. Song name lookups and AREDL level pictures show up here.</div>';
+  if (!apiLogListsDirty) return; // (the figures above are redrawn now and then; the lists only when a request was added)
+  const full = apiLogFull;
+  apiLogListsDirty = false; apiLogFull = false;
+  drawLogList($('#apiLogList'), apiLog, 'api', full, e => describeRequest(e.url) || 'Request', '<div class="dim">No requests yet.</div>');
+  drawLogList($('#miscLogList'), miscLog, 'misc', full, describeMisc, '<div class="dim">Nothing yet. Game server lookups, song names, YouTube searches and thumbnails, and level pictures show up here.</div>');
+}
+// One of the two lists. Drawn from scratch when asked (opening Settings, switching the log on); otherwise only the requests that arrived since are put on top.
+function drawLogList(box, list, key, full, describe, emptyHtml) {
+  const rows = (entries) => entries.map(e => logRowHtml(e, describe(e))).join('');
+  if (full || !list.length || !box.querySelector('.api-log-row')) {
+    box.innerHTML = list.length ? rows(list.slice().reverse()) : emptyHtml;
+  } else {
+    const fresh = list.filter(e => e._n > logDrawn[key]);
+    if (!fresh.length) return;
+    box.insertAdjacentHTML('afterbegin', rows(fresh.reverse()));
+    while (box.children.length > list.length) box.lastElementChild.remove();
+  }
+  logDrawn[key] = list.length ? list[list.length - 1]._n || 0 : 0;
 }
 
 // The note under the figures: each place the app contacts, the limit its service publishes (or the one found by hitting it), and this app's current rate against it.
@@ -1706,11 +1921,11 @@ function renderRateLimits(all, now, ts) {
   }).join('');
   if (Object.keys(newPeaks).length) setSetting('rateLimitPeaks', Object.assign({}, peaks, newPeaks));
   const any = Object.keys(hits).length > 0 || Object.keys(peaks).length > 0 || Object.keys(newPeaks).length > 0;
-  box.innerHTML = `<div class="rl-titlebar"><div class="rl-title">Rate limits</div>
+  setHtmlIfChanged(box, `<div class="rl-titlebar"><div class="rl-title">Rate limits</div>
       <button type="button" class="btn btn-ghost small-btn" data-rl-clear data-tip="Forget the limits found by hitting them"${any ? '' : ' disabled'}>Clear found limits</button></div>
     <div class="rl-head"><span>Place</span><span>Limit</span><span>This app now</span></div>${rows}
     <div class="rl-key"><i></i><span>Orange: a limit found by using the app. A number is what went through in that period when the place answered 429 (too many requests); “>” is the most that went through in a minute so far without one (kept between sessions); a dash means no requests yet. They stay on this computer until cleared; a found number also changes with a later 429.</span></div>
-    <p class="dim rl-foot">Only limits the services publish are listed otherwise: Google Drive’s and GitHub’s. The AREDL API, Newgrounds, YouTube and the game server don’t publish one, so the app keeps its own requests few and spaced out. “Reported by the server” shows a limit a response itself declared.</p>`;
+    <p class="dim rl-foot">Only limits the services publish are listed otherwise: Google Drive’s and GitHub’s. The AREDL API, Newgrounds, YouTube and the game server don’t publish one, so the app keeps its own requests few and spaced out. “Reported by the server” shows a limit a response itself declared.</p>`);
 }
 document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-rl-clear]');
@@ -1724,28 +1939,37 @@ async function loadApiLog() {
   const all = await window.aredl.getRequestLog();
   apiLog = all.filter(e => e.kind !== 'misc');
   miscLog = all.filter(e => e.kind === 'misc');
-  all.slice().sort((x, y) => new Date(x.timestamp) - new Date(y.timestamp)).forEach(e => learnRateLimit(e, all));
-  renderApiLog();
+  all.forEach(e => { e._n = ++logSeq; });
+  all.filter(e => e.status === 429).sort((x, y) => new Date(x.timestamp) - new Date(y.timestamp)).forEach(e => learnRateLimit(e, all));
+  apiLogListsDirty = true; apiLogFull = true;
+  if (requestLogShown()) renderApiLog();
+  else updateRatePeaks(all, (e) => new Date(e.timestamp).getTime());
 }
 window.aredl.onNewRequestLog((entry) => {
   const target = entry.kind === 'misc' ? miscLog : apiLog;
+  entry._n = ++logSeq;
   target.push(entry);
   if (target.length > 500) target.shift();
-  learnRateLimit(entry, apiLog.concat(miscLog));
-  renderApiLog();
+  if (entry.status === 429) learnRateLimit(entry, apiLog.concat(miscLog));
+  apiLogListsDirty = true;
+  scheduleApiLogRender();
 });
+// A request arrived: the log is drawn again only while Settings is open, and at most a few times a second (it used to be redrawn in full
+// for every request, wherever the person was). Opening Settings draws it from scratch (loadApiLog).
+let apiLogTimer = 0;
+function scheduleApiLogRender() {
+  const tab = document.getElementById('tab-settings');
+  if (!tab || !tab.classList.contains('active') || apiLogTimer || !requestLogShown()) return;
+  apiLogTimer = setTimeout(() => { apiLogTimer = 0; renderApiLog(); }, 1000);
+}
 
 // ---------------------------------------------------------------------------
 // Demon list
 // ---------------------------------------------------------------------------
-function tierBadgeHtml(tier) {
-  if (!tier) return '';
-  return `<span class="tag">${escapeHtml(tier)}</span>`;
-}
-
 async function loadLevels() {
   const mode = tabModes.list;
   const stateEl = $('#listState');
+  holdUntilLoaded(stateEl);
   stateEl.style.display = 'block';
   stateEl.className = 'state';
   stateEl.innerHTML = '<div class="spinner"></div>Fetching live data…';
@@ -1943,7 +2167,12 @@ function rememberSong(id, info) { if (info && info.name) { songNames.set(String(
 // the Song box in a level's details follows along when a name becomes known (no need to leave the tab and come back)
 let songStatsQueued = false;
 function refreshSongStats() {
-  document.querySelectorAll('[data-song-stat]').forEach(el => { el.innerHTML = songHtmlFor({ song: el.dataset.songStat === '' ? null : Number(el.dataset.songStat), level_id: el.dataset.songLevel || null }); });
+  const changed = [];
+  document.querySelectorAll('[data-song-stat]').forEach(el => {
+    const html = songHtmlFor({ song: el.dataset.songStat === '' ? null : Number(el.dataset.songStat), level_id: el.dataset.songLevel || null });
+    if (el.innerHTML !== html) changed.push([el, html]);
+  });
+  if (changed.length) morphPanel(() => { changed.forEach(([el, html]) => { el.innerHTML = html; }); }, { ghosts: false });
 }
 function queueSongStats() { if (songStatsQueued) return; songStatsQueued = true; requestAnimationFrame(() => { songStatsQueued = false; refreshSongStats(); }); }
 function songLabelOf(id) {
@@ -2421,7 +2650,7 @@ function renderFavourites() {
       ${pills.length ? `<div class="fav-pills">${pills.join('')}</div>` : ''}
       <div class="fav-card-foot">
         <span class="fav-card-id copyable" data-copy="${escapeHtml(r.level_id)}" data-copy-label="Level ID" title="Click to copy">ID ${escapeHtml(r.level_id)}</span>
-        ${levelToolsHtml({ level_id: r.level_id, name: r.name, mode: r.mode })}
+        ${levelToolsHtml({ level_id: r.level_id, name: r.name, mode: r.mode }, { only: ['copy', 'youtube', 'list'], end: true })}
       </div>
     </div>`;
   };
@@ -2694,7 +2923,7 @@ function renderFollowed() {
         <span class="fav-card-rank${hasPos ? '' : ' status'}">${escapeHtml(hasPos ? `#${position}` : (status || '—'))}</span>
         <a href="#" class="follow-name" data-jump="${escapeHtml(f.level_id)}">${escapeHtml(name)}</a>
         <span class="follow-actions">
-          ${levelToolsHtml({ level_id: f.level_id, name, mode: f.mode || 'classic' })}
+          ${levelToolsHtml({ level_id: f.level_id, name, mode: f.mode || 'classic' }, { end: true })}
           <button class="icon-tool follow-btn active" data-tip="Unfollow level" data-follow-toggle="${escapeHtml(f.level_id)}" aria-label="Unfollow level"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 8a4.5 4.5 0 0 1 9 0c0 4 1.5 5 1.5 5H4s1.5-1 1.5-5Z"/><path d="M8.5 16a1.7 1.7 0 0 0 3 0"/></svg></button>
         </span>
       </div>
@@ -2969,7 +3198,7 @@ function renderPersonal() {
       ${cell('Days since', escapeHtml(dayText), dayText, ' dim')}
       ${cell('Level ID', escapeHtml(String(r.id || '')), String(r.id || ''), ' dim')}
       <span class="pl-actions-cell">
-        ${e.video ? `<a class="icon-tool" href="${escapeHtml(e.video)}" target="_blank" rel="noopener" data-tip="Watch the video" aria-label="Watch the video"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></a>` : ''}
+        ${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}
         <button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>
       </span>
     </div>`;
@@ -3023,6 +3252,20 @@ function demonDiffFor(tier, position, mode = 'classic') {
   if (tier == null || tier === '' || !Number.isFinite(Number(tier))) return null;
   const t = Math.round(Number(tier));
   return DEMON_DIFFS.find(d => d.lo != null && t >= d.lo && (d.hi == null || t <= d.hi)) || null;
+}
+// A level's difficulty for its info and its card. A level with no GDDL tier has none of its own, so it takes the difficulty of the nearest level below it
+// (the next position down) that has a tier; that one is an estimate. Returns { diff, estimated }.
+function levelDifficulty(level, mode = 'classic') {
+  const own = demonDiffFor(level.gddl_tier, level.position, mode);
+  if (own) return { diff: own, estimated: false };
+  if ((level.gddl_tier != null && level.gddl_tier !== '') || level.position == null) return { diff: null, estimated: false };
+  let below = null;
+  for (const l of levelsOf(mode)) {
+    if (l.position == null || l.position <= level.position || l.gddl_tier == null || l.gddl_tier === '') continue;
+    if (!below || l.position < below.position) below = l;
+  }
+  const d = below ? demonDiffFor(below.gddl_tier, below.position, mode) : null;
+  return d ? { diff: d, estimated: true } : { diff: null, estimated: false };
 }
 const plAutoDifficulty = (tier, position, mode) => { const d = demonDiffFor(tier, position, mode); return d ? d.name : ''; };
 // An entry made before Auto existed keeps the difficulty it has; one with none, and every new one, is on Auto.
@@ -3359,6 +3602,8 @@ $('#plModal').addEventListener('keydown', (e) => {
 });
 $('#plLevelSearch').addEventListener('input', plRenderResults);
 $('#plLevelSearch').addEventListener('focus', plRenderResults);
+// a click anywhere outside the search box and its results closes the results
+document.addEventListener('mousedown', (e) => { const box = $('#plLevelResults'); if (!box.hidden && !(e.target.closest && e.target.closest('.pl-picker-box'))) box.hidden = true; }, true);
 $('#plLevelResults').addEventListener('click', (e) => {
   const b = e.target.closest('[data-pl-pick]');
   if (!b) return;
@@ -3409,6 +3654,7 @@ plBindTable($('#plProgress'));
 const lbState = { page: 1, data: null, loading: false, error: null, board: 'players' }; // board: players | countries
 
 async function loadLeaderboard(page = lbState.page) {
+  const release = holdTab($('#lbTable')); // the page keeps its height while the rows are swapped
   lbState.loading = true;
   lbState.error = null;
   renderLeaderboard();
@@ -3423,6 +3669,7 @@ async function loadLeaderboard(page = lbState.page) {
   }
   lbState.loading = false;
   renderLeaderboard();
+  release();
 }
 
 function renderLeaderboard() {
@@ -3587,6 +3834,8 @@ function levelMenuItems(level) {
     { label: 'Copy level ID', onClick: () => copyText(level.level_id, 'Level ID') },
     { label: 'Open in AREDL', onClick: () => window.open(levelWebUrl(level.level_id, modeOfLevel(level)), '_blank', 'noopener') },
     { label: 'Search on YouTube', onClick: () => window.open(youtubeSearchUrl(level.name), '_blank', 'noopener') },
+    { label: 'Add to video queue', onClick: () => window.fx && fx.queueAdd([level]) },
+    { label: 'Export level card…', onClick: () => window.fx && fx.openLevelCard(level) },
     { separator: true },
     { label: fav ? 'Remove from favourites' : 'Add to favourites', onClick: () => toggleFavourite(level) },
     { label: isFollowing(level.level_id) ? 'Unfollow level' : 'Follow level', onClick: () => toggleFollow(level) },
@@ -3606,6 +3855,10 @@ function pictureMenuItems(level) {
   return items;
 }
 
+// The tour pins its demo menu: scrolling, resizing, losing focus or a stray click then leave it open until the tour closes it.
+let ctxPinned = false;
+window.pinContextMenu = (on) => { ctxPinned = !!on; };
+function hideContextMenuSoft() { if (!ctxPinned) hideContextMenu(); }
 function hideContextMenu() {
   const m = document.getElementById('ctxMenu');
   if (!m) return;
@@ -3671,7 +3924,7 @@ function showContextMenu(x, y, items, opts = {}) {
 
 // ---- The music button on a level: search the song on YouTube / Spotify, or open it on Newgrounds ----
 // Nothing is fetched until the button is clicked; the name is then looked up once and remembered.
-const songInfoCache = new Map(); // song id -> { info: { name, artist } or null, error, epoch (the refresh count it was looked up at) }
+const songInfoCache = new CappedMap(3000); // song id -> { info: { name, artist } or null, error, epoch (the refresh count it was looked up at) }
 let songMenuToken = 0;
 // the words to search for: name + artist, without the stray " - " that titles like "Artist - Song" carry
 const songSearchWords = (info) => [info.name, info.artist].filter(Boolean).join(' ').replace(/\s+[-–—|]+\s+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -3776,7 +4029,7 @@ document.addEventListener('click', async (e) => {
 
 document.addEventListener('contextmenu', (e) => {
   const row = e.target.closest('.list-row, .fav-card, .follow-card');
-  if (!row) { hideContextMenu(); return; }
+  if (!row) { hideContextMenuSoft(); return; }
   const level = anyLevel(row.dataset.levelId);
   const levelId = row.dataset.levelId;
   e.preventDefault();
@@ -3785,11 +4038,11 @@ document.addEventListener('contextmenu', (e) => {
   const target = level || { level_id: levelId, name: saved.name || '', mode: saved.mode || 'classic' };
   showContextMenu(e.clientX, e.clientY, levelMenuItems(target));
 });
-document.addEventListener('mousedown', (e) => { if (!e.target.closest('#ctxMenu') && !e.target.closest('#tour')) hideContextMenu(); }); // (clicking the tour's own card or dimmed area must not dismiss the demo menu)
+document.addEventListener('mousedown', (e) => { if (!e.target.closest('#ctxMenu') && !e.target.closest('#tour')) hideContextMenuSoft(); }); // (clicking the tour's own card or dimmed area must not dismiss the demo menu)
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideContextMenu(); });
-window.addEventListener('blur', () => { if (!document.getElementById('tour')) hideContextMenu(); }); // (during the tour a player window coming back can take the focus for a moment: that must not close the demo menu)
-window.addEventListener('resize', hideContextMenu);
-document.addEventListener('scroll', hideContextMenu, true);
+window.addEventListener('blur', () => { if (!document.getElementById('tour')) hideContextMenuSoft(); }); // (during the tour a player window coming back can take the focus for a moment: that must not close the demo menu)
+window.addEventListener('resize', hideContextMenuSoft);
+document.addEventListener('scroll', hideContextMenuSoft, true);
 
 // Click-to-copy values (Level ID, Song ID in the level info block)
 document.addEventListener('click', (e) => {
@@ -3834,10 +4087,11 @@ let currentBgVid = null;
 // YouTube's thumbnail of its video, AREDL's own picture of the level (published by AREDL, for every level), or one custom file.
 // A picture is named by a key: a YouTube id, 'a:<level id>' for AREDL's, or 'custom'.
 const AREDL_THUMBS = 'https://raw.githubusercontent.com/All-Rated-Extreme-Demon-List/Thumbnails/main';
+const GD_RATE_PICS = 'https://gdbrowser.com/assets/difficulties/'; // the rate pictures (only pictures come from there; the details come from the game server)
 let thumbOverrides = new Map();   // level id -> 'youtube' | 'aredl' (chosen for one level; wins over the setting)
 let thumbRev = 0;                 // changes when "refresh level pictures" is used, so AREDL's pictures are fetched again
 const picLogged = new Set();      // pictures already written to the request log this session (the browser keeps them after the first load)
-function logPic(url, ok) { if (!url.startsWith(AREDL_THUMBS) || picLogged.has(url)) return; picLogged.add(url); try { window.aredl.logPicRequest(url, ok); } catch { /* the log is optional */ } }
+function logPic(url, ok) { if (!(url.startsWith(AREDL_THUMBS) || url.startsWith(GD_RATE_PICS) || url.startsWith('https://img.youtube.com/vi/')) || picLogged.has(url)) return; picLogged.add(url); try { window.aredl.logPicRequest(url, ok); } catch { /* the log is optional */ } }
 function refreshAredlPictures() { // AREDL's pictures are loaded again, including levels that had none last time
   thumbRev = Date.now(); setSetting('thumbRev', thumbRev);
   aredlMissing.clear(); picLogged.clear(); adaptiveCache.clear(); shaderCache.clear();
@@ -3873,8 +4127,8 @@ function withPic(key, onOk, onFail) {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   const url = picUrl(key);
-  img.onload = () => { if (picIsAredl(key)) logPic(url, true); onOk(img, img.width, img.height); };
-  img.onerror = () => { if (picIsAredl(key)) logPic(url, false); onFail(); };
+  img.onload = () => { if (key !== 'custom') logPic(url, true); onOk(img, img.width, img.height); }; // AREDL’s and YouTube’s pictures are written to the request log
+  img.onerror = () => { if (key !== 'custom') logPic(url, false); onFail(); };
   img.src = url;
 }
 // the CSS background for a banner (profile / submission): AREDL's strip, else YouTube's thumbnail of the video
@@ -3916,7 +4170,7 @@ function setThumbOverride(level, source) { // source: 'youtube' | 'aredl' | null
   refreshPictures();
   showToast(source ? `${level.name} now uses ${source === 'aredl' ? 'AREDL’s' : 'YouTube’s'} picture.` : `${level.name} uses the ${customBg.on ? 'custom backdrop' : 'default picture'}.`);
 }
-const adaptiveCache = new Map();
+const adaptiveCache = new CappedMap(300);
 const ADAPTIVE_DEFAULT = '#7dd3fc';
 
 function rgbToHsl(r, g, b) {
@@ -4071,7 +4325,7 @@ let bgFront = 0, bgToken = 0, bgShownVid = null;
 // so it costs very little - and it stops entirely when hidden, switched off, or in Lite mode.
 // ---------------------------------------------------------------------------
 const SHADER_COLS = 8, SHADER_ROWS = 6, SHADER_N = SHADER_COLS * SHADER_ROWS, SHADER_SCALE = 6;
-const shaderCache = new Map(); // video id -> 48 [r,g,b]
+const shaderCache = new CappedMap(300); // video id -> 48 [r,g,b]
 // While anything is being scrolled the animated backdrop holds still (it carries on the moment scrolling stops):
 // redrawing a blurred, moving layer behind a scrolling page is what made long pages like Settings stutter.
 let scrollingNow = false, scrollTimer = null;
@@ -4195,6 +4449,10 @@ function shaderFrame(now) {
   if (!fading && !shader.dirty && shader.speed === 0) { shader.raf = 0; shader.last = 0; return; }
   shader.raf = requestAnimationFrame(shaderFrame);
   if (scrollingNow) return; // hold still while scrolling
+  if (document.body.classList.contains('unfocused') && !fading && !shader.dirty) return; // and while another app is in front (it still draws a change of level, and the first frame)
+  // Settings is a long page of text: the backdrop holds still there as well (it still draws when something changes, and while one of the
+  // backdrop sliders is being used, so the change can be seen)
+  if (document.body.dataset.tab === 'settings' && !fading && !shader.dirty) { const a = document.activeElement; if (!(a && a.type === 'range' && /^(shader|bg)/.test(a.id))) return; }
   if (now - shader.last < 40) return; // 25 frames a second is plenty for something this slow
   const dt = shader.last ? Math.min(0.2, (now - shader.last) / 1000) : 0;
   shader.last = now;
@@ -4247,6 +4505,9 @@ function shaderSync() {
   else if (!want && shader.raf) { cancelAnimationFrame(shader.raf); shader.raf = 0; }
 }
 document.addEventListener('visibilitychange', shaderSync);
+// While another window is in front, the drifting backdrop and the shader stand still (they use the graphics card for nothing there)
+const markFocus = () => document.body.classList.toggle('unfocused', !document.hasFocus());
+window.addEventListener('focus', markFocus); window.addEventListener('blur', markFocus); markFocus();
 window.addEventListener('resize', () => { if (shader.cv && document.body.classList.contains('bg-shader')) { shaderResize(); shaderSync(); } });
 
 function setPageBackground(vid) {
@@ -4317,44 +4578,112 @@ function videoStageHtml(multi) {
       <button type="button" class="vbar-search" data-video-suffix aria-haspopup="true" aria-expanded="false" aria-label="Search with a suffix" data-tip="Search with your own suffix"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="8.5" cy="8.5" r="5.5"/><path d="M13 13l4 4"/></svg></button>
       <button type="button" class="vbar-btn" data-find-video data-tip="Search YouTube for a video of this level and play the first that works, in the video player">Find Video</button>
       <button type="button" class="vbar-btn" data-next-result hidden data-tip="Play the next search result in the same place">Next result</button>
+      <button type="button" class="vbar-btn" data-queue-open data-tip="Open the video queue: levels whose videos play one after another">Queue</button>
       <button type="button" class="vbar-btn" data-popout data-tip="Move the playing video to the corner player" disabled>Popout</button>
     </div>
     <button class="multi-nav" data-multi-nav="-1" title="Previous level" aria-label="Previous level">&lt;</button>
     <div id="panelVideoZone"${multi ? ' class="multi-video-zone"' : ''}></div>
     <button class="multi-nav" data-multi-nav="1" title="Next level" aria-label="Next level">&gt;</button>
     <div class="multi-caption" id="multiCaption"></div>
-    ${multi ? '' : '<div class="level-packs" id="levelPacks" hidden></div>'}
+    ${multi ? '' : '<div class="level-packs" id="levelPacks" data-fx="text" data-fx-key="packs" hidden></div>'}
   </div>`;
 }
+
+// ---- Changing what the level panel shows: everything tweens ----
+// Every change to the level panel is made inside morphPanel(). The engine (panel-fx.js) measures the panel, lets the change happen, lays the new content
+// out completely (fitLevelFacts, placeVideoBar) and only then animates each item from how it was to how it is, so every size is known before anything moves.
+// What moves and how is declared in the markup: data-fx="text|move|box|row|facts|chips" and data-fx-key (see dev-guidelines/03-patterns.md, “Level page transitions”).
+function morphPanel(mutate, opts = {}) {
+  PanelFx.run(document.getElementById('detailInner'), mutate, { afterMutate: () => { fitLevelFacts(); placeVideoBar(); }, ghosts: opts.ghosts });
+}
+// Writes html into a zone of the level panel with the transition.
+function setPanelHtml(zone, html) { morphPanel(() => { zone.innerHTML = html; }); }
+// The loaded details of a level go in above the history
+function insertLevelDetails(raw) {
+  const rawZone = document.getElementById('panelHistoryZone');
+  if (!rawZone) return;
+  morphPanel(() => rawZone.insertAdjacentHTML('beforebegin', raw));
+}
+
+// What stands in the video's place while a level loads: the same box the video will fill, so the page below it does not move when the video arrives.
+const videoSkeletonHtml = () => '<div class="video-slot video-skeleton" aria-hidden="true"><div class="spinner"></div></div>';
 
 function youtubeSearchUrl(name) {
   return 'https://www.youtube.com/results?search_query=' + String(name || '').trim().split(/\s+/).map(encodeURIComponent).join('+') + '+gd';
 }
-function levelToolsHtml(level, { follow = false, song = false } = {}) {
+const toolIcon = (d) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+// Every button that can sit beside a level's name, in the order they appear. The ids are Pure.LEVEL_TOOL_IDS; the setting
+// hiddenTools lists the ones switched off (Settings › Level buttons). Each has its own icon: no two look alike.
+const LEVEL_TOOLS = [
+  { id: 'follow',  name: 'Follow level',          icon: '<path d="M5.5 8a4.5 4.5 0 0 1 9 0c0 4 1.5 5 1.5 5H4s1.5-1 1.5-5Z"/><path d="M8.5 16a1.7 1.7 0 0 0 3 0"/>' },
+  { id: 'picture', name: 'View backdrop picture', icon: '<rect x="2.8" y="4" width="14.4" height="12" rx="2.4"/><circle cx="7.4" cy="8.4" r="1.4"/><path d="M3.5 14.5l4-3.7 3 2.6 2.2-2 3.8 3.6"/>' },
+  { id: 'card',    name: 'Export level card',     icon: '<path d="M10 12.5V3.5"/><path d="M6.6 6.8 10 3.4l3.4 3.4"/><path d="M4 11.5v3.8A1.7 1.7 0 0 0 5.7 17h8.6a1.7 1.7 0 0 0 1.7-1.7v-3.8"/>' },
+  { id: 'queue',   name: 'Add to video queue',    icon: '<path d="M3 5.5h8M3 9.5h8M3 13.5h4.5"/><path d="M13.5 8.2v7.2l5-3.6z" fill="currentColor"/>' },
+  { id: 'copy',    name: 'Copy AREDL link',       icon: '<path d="M8.5 11.5a3.2 3.2 0 0 0 4.5 0l2.6-2.6a3.2 3.2 0 0 0-4.5-4.5l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.5 0l-2.6 2.6a3.2 3.2 0 0 0 4.5 4.5l.9-.9"/>' },
+  { id: 'open',    name: 'Open in AREDL',         icon: '<path d="M11 4h5v5"/><path d="M16 4l-7 7"/><path d="M14 11.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5"/>' },
+  { id: 'youtube', name: 'Search on YouTube',     icon: '<rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/>' },
+  { id: 'song',    name: 'Song options',          icon: '<path d="M8 15V5.2l8-1.7V13"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="13" r="2"/>' },
+  { id: 'list',    name: 'Add to a list',         icon: '<path d="M3.5 5.5h9M3.5 10h9M3.5 14.5h5"/><path d="M15.5 11.5v6M12.5 14.5h6"/>' },
+];
+const hiddenToolIds = () => (Array.isArray(appSettings.hiddenTools) ? appSettings.hiddenTools : []);
+// The button row beside a level's name. Options: follow / song (the buttons that need them), only: [ids] for a shorter row
+// (the Favourites cards), end: true when the row sits at the right end of its container, so that the arrow stays on the outer
+// edge whether the row is open or folded. Every place that shows the row calls this, so a change here is a change everywhere.
+function levelToolsHtml(level, opts = {}) {
+  const { follow = false, song = false, only = null, end = false, fxKey = '' } = opts;
   const id = level.level_id;
+  const ids = id != null ? escapeHtml(String(id)) : '';
+  const mode = modeOfLevel(level);
+  const hidden = hiddenToolIds();
   const yt = youtubeSearchUrl(level.name);
-  const icon = (d) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
-  const followBtn = follow && id != null
-    ? `<button class="icon-tool follow-btn${isFollowing(id) ? ' active' : ''}" data-tip="${isFollowing(id) ? 'Unfollow level' : 'Follow level'}" data-follow-toggle="${escapeHtml(String(id))}" aria-label="Follow level">${icon('<path d="M5.5 8a4.5 4.5 0 0 1 9 0c0 4 1.5 5 1.5 5H4s1.5-1 1.5-5Z"/><path d="M8.5 16a1.7 1.7 0 0 0 3 0"/>')}</button>`
-    : '';
-  // the song's name is only looked up when this is clicked (see openSongMenu)
-  const songBtn = song && Number(level.song) > 0
-    ? `<button class="icon-tool" data-tip="Song options" data-song-menu="${escapeHtml(String(level.song))}" data-song-level="${escapeHtml(String(level.level_id))}" aria-label="Song options" aria-haspopup="menu">${icon('<path d="M8 15V5.2l8-1.7V13"/><circle cx="6" cy="15" r="2"/><circle cx="14" cy="13" r="2"/>')}</button>`
-    : '';
+  const button = {
+    follow: () => follow && id != null ? `<button class="icon-tool follow-btn${isFollowing(id) ? ' active' : ''}" data-tip="${isFollowing(id) ? 'Unfollow level' : 'Follow level'}" data-follow-toggle="${ids}" aria-label="Follow level">@</button>` : '',
+    picture: () => id != null ? `<button class="icon-tool" data-tip="View backdrop picture" data-view-pic="${ids}" data-view-mode="${mode}" data-view-name="${escapeHtml(level.name || '')}" aria-label="View backdrop picture">@</button>` : '',
+    card: () => id != null ? `<button class="icon-tool" data-tip="Export level card" data-level-card="${ids}" data-card-mode="${mode}" aria-label="Export level card">@</button>` : '',
+    queue: () => id != null ? `<button class="icon-tool" data-tip="Add to video queue" data-queue-add="${ids}" data-queue-mode="${mode}" aria-label="Add to video queue">@</button>` : '',
+    copy: () => id != null ? `<button class="icon-tool" data-tip="Copy AREDL link" data-copy-aredl="${ids}" data-copy-mode="${mode}" aria-label="Copy AREDL link">@</button>` : '',
+    open: () => id != null ? `<a class="icon-tool" data-tip="Open in AREDL" href="${escapeHtml(levelWebUrl(id, mode))}" target="_blank" rel="noopener" aria-label="Open in AREDL">@</a>` : '',
+    youtube: () => `<a class="icon-tool" data-tip="Search on YouTube" href="${escapeHtml(yt)}" target="_blank" rel="noopener" aria-label="Search on YouTube">@</a>`,
+    // the song's name is only looked up when this is clicked (see openSongMenu)
+    song: () => song && Number(level.song) > 0 ? `<button class="icon-tool" data-tip="Song options" data-song-menu="${escapeHtml(String(level.song))}" data-song-level="${ids}" aria-label="Song options" aria-haspopup="menu">@</button>` : '',
+    list: () => id != null && (only || song) ? `<button class="icon-tool" data-tip="Add to a list" data-lists-menu="${ids}" data-lists-mode="${mode}" data-lists-name="${escapeHtml(level.name || '')}" aria-label="Add to a list">@</button>` : '',
+  };
+  const items = LEVEL_TOOLS
+    .filter(t => !hidden.includes(t.id) && (!only || only.includes(t.id)))
+    .map(t => button[t.id]().replace('>@<', `>${toolIcon(t.icon)}<`))
+    .filter(Boolean);
+  if (!items.length) return '';
   const expanded = appSettings.toolsExpanded !== false;
-  return `<span class="title-tools">
-    <button class="icon-tool tools-toggle" data-tools-toggle data-tip="Show / hide buttons" aria-label="Show or hide the buttons" aria-expanded="${expanded}">${icon('<path d="M12 5l-5 5 5 5"/>')}</button>
+  // what is needed to build the row again when the hidden buttons change (refreshLevelTools)
+  const again = escapeHtml(JSON.stringify({ l: { level_id: id, name: level.name, mode, song: level.song }, o: { follow, song, only, end, fxKey } }));
+  return `<span class="title-tools${end ? ' end' : ''}" data-tools="${again}"${fxKey ? ` data-fx="move" data-fx-key="${escapeHtml(fxKey)}"` : ''}>
+    <button class="icon-tool tools-toggle" data-tools-toggle data-tip="Show / hide buttons" aria-label="Show or hide the buttons" aria-expanded="${expanded}">${toolIcon('<path d="M12 5l-5 5 5 5"/>')}</button>
     <span class="tools-items">
-    ${followBtn}
-    ${id != null ? `<button class="icon-tool" data-tip="View backdrop picture" data-view-pic="${escapeHtml(String(id))}" data-view-mode="${modeOfLevel(level)}" data-view-name="${escapeHtml(level.name || '')}" aria-label="View backdrop picture">${icon('<rect x="2.8" y="4" width="14.4" height="12" rx="2.4"/><circle cx="7.4" cy="8.4" r="1.4"/><path d="M3.5 14.5l4-3.7 3 2.6 2.2-2 3.8 3.6"/>')}</button>` : ''}
-    ${id != null ? `<button class="icon-tool" data-tip="Copy AREDL link" data-copy-aredl="${escapeHtml(String(id))}" data-copy-mode="${modeOfLevel(level)}" aria-label="Copy AREDL link">${icon('<path d="M8.5 11.5a3.2 3.2 0 0 0 4.5 0l2.6-2.6a3.2 3.2 0 0 0-4.5-4.5l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.5 0l-2.6 2.6a3.2 3.2 0 0 0 4.5 4.5l.9-.9"/>')}</button>
-    <a class="icon-tool" data-tip="Open in AREDL" href="${escapeHtml(levelWebUrl(id, modeOfLevel(level)))}" target="_blank" rel="noopener" aria-label="Open in AREDL">${icon('<path d="M11 4h5v5"/><path d="M16 4l-7 7"/><path d="M14 11.5V15a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h3.5"/>')}</a>` : ''}
-    <a class="icon-tool" data-tip="Search on YouTube" href="${escapeHtml(yt)}" target="_blank" rel="noopener" aria-label="Search on YouTube">${icon('<rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/>')}</a>
-    ${songBtn}
-    ${song && level.level_id != null ? `<button class="icon-tool" data-tip="Add to a list" data-lists-menu="${escapeHtml(String(level.level_id))}" data-lists-mode="${modeOfLevel(level)}" data-lists-name="${escapeHtml(level.name || '')}" aria-label="Add to a list">${icon('<path d="M4 5h9M4 10h9M4 15h5"/><path d="M15 12v6M12 15h6"/>')}</button>` : ''}
+    ${items.join('\n    ')}
     </span>
   </span>`;
 }
+// Builds every visible row of buttons again (after the person shows or hides a button in Settings, or settings arrive from sync).
+function refreshLevelTools() {
+  document.querySelectorAll('.title-tools[data-tools]').forEach((n) => {
+    try { const { l, o } = JSON.parse(n.dataset.tools); n.outerHTML = levelToolsHtml(l, o); } catch { /* leave it as it is */ }
+  });
+}
+// Settings › Level buttons: the real buttons, each a switch. Clicking one shows or hides it everywhere; it does not do what the button does.
+function renderToolPicker() {
+  const box = $('#toolPicker');
+  const hidden = hiddenToolIds();
+  box.innerHTML = LEVEL_TOOLS.map(t => `<button type="button" class="tool-pick" data-tool-pick="${t.id}" aria-pressed="${!hidden.includes(t.id)}" data-tip="${escapeHtml(hidden.includes(t.id) ? 'Hidden. Click to show it.' : 'Shown. Click to hide it.')}">${toolIcon(t.icon)}<span>${escapeHtml(t.name)}</span></button>`).join('');
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tool-pick]');
+  if (!b) return;
+  const hidden = new Set(hiddenToolIds());
+  if (hidden.has(b.dataset.toolPick)) hidden.delete(b.dataset.toolPick); else hidden.add(b.dataset.toolPick);
+  setSetting('hiddenTools', [...hidden]);
+  renderToolPicker();
+  refreshLevelTools();
+});
 // The row of buttons next to a level's name can be folded away to just its arrow. One choice for every level
 // and card, remembered between sessions; expanded unless you fold it.
 let toolsAnimTimer = null;
@@ -4363,6 +4692,19 @@ function applyToolsState() {
   document.body.classList.toggle('tools-collapsed', !expanded);
   document.querySelectorAll('[data-tools-toggle]').forEach(b => b.setAttribute('aria-expanded', String(expanded)));
 }
+document.addEventListener('click', async (e) => {
+  const qa = e.target.closest('[data-queue-add]');
+  if (qa) { e.preventDefault(); fx.queueAdd([{ level_id: qa.dataset.queueAdd, mode: qa.dataset.queueMode, name: (levelsOf(qa.dataset.queueMode).find(l => String(l.level_id) === qa.dataset.queueAdd) || {}).name }]); return; }
+  if (e.target.closest('[data-queue-open]')) { e.preventDefault(); fx.openQueue(); }
+});
+document.addEventListener('click', (e) => {
+  if (e.target.closest('[data-profile-card]')) { e.preventDefault(); fx.openProfileCard(); return; }
+  if (e.target.closest('[data-profile-compare]')) { e.preventDefault(); fx.openCompare(); }
+});
+document.addEventListener('click', (e) => {
+  const c = e.target.closest('[data-level-card]');
+  if (c) { e.preventDefault(); fx.openLevelCard({ level_id: c.dataset.levelCard, mode: c.dataset.cardMode }); }
+});
 document.addEventListener('click', (e) => {
   const v = e.target.closest('[data-view-pic]');
   if (v) { e.preventDefault(); fx.openPictureView(v.dataset.viewPic, v.dataset.viewMode, v.dataset.viewName); }
@@ -4383,7 +4725,21 @@ document.addEventListener('click', (e) => {
 });
 
 // The number copies on click; the ↗ stays a separate link to Newgrounds.
+// A level the list has no song for takes it from the game server's level reply (gdSongs, filled when that reply arrives; see loadGdLevel).
+const gdSongs = new Map(); // level id -> { id } (a custom song's ID, or a negative ID for one of the game's own songs)
+function adoptGdSong(levelId, r) {
+  if (levelId == null || !r || !r.ok || r.songId == null) return false;
+  const key = String(levelId), cur = gdSongs.get(key);
+  if (cur && cur.id === r.songId) return false;
+  gdSongs.set(key, { id: r.songId });
+  if (r.songId > 0 && r.songName && !songNames.has(String(r.songId))) { songNames.set(String(r.songId), { name: r.songName, artist: r.songArtist || '' }); songVersion++; } // (the reply names it: no lookup needed)
+  return true;
+}
 function songHtmlFor(level) {
+  if (level.song == null) { const g = gdSongs.get(String(level.level_id)); if (g) level = { ...level, song: g.id }; }
+  return songHtmlOfLevel(level);
+}
+function songHtmlOfLevel(level) {
   if (level.song == null) return '—';
   if (level.song < 0) {
     const o = officialSong(level.song);
@@ -4403,22 +4759,24 @@ function levelIdHtmlFor(level, multi = false) {
 
 // ---- A level's Difficulty (in its info, beside the GDDL tier) ----
 // Closed it is just the name, with no colour; opened it lists every difficulty with the tiers it covers, each in its own colour.
+const diffInfoFor = (level) => levelDifficulty(level, tabModes.list === 'platformer' ? 'platformer' : 'classic');
+const diffLabelFor = (level) => (diffInfoFor(level).estimated ? 'Estimated Difficulty' : 'Difficulty');
 function diffCellHtml(level) {
-  const d = demonDiffFor(level.gddl_tier, level.position, tabModes.list === 'platformer' ? 'platformer' : 'classic');
+  const { diff: d, estimated } = diffInfoFor(level);
   return d
-    ? `<span class="diff-name">${escapeHtml(d.name)}</span><button type="button" class="diff-eye" data-diff="${escapeHtml(d.name)}" data-tip="All difficulties" aria-label="Show all difficulties"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>`
+    ? `<span class="diff-name"${estimated ? ' data-tip="Estimated from the next level down that has a GDDL tier"' : ''}>${escapeHtml(d.name)}</span><button type="button" class="diff-eye" data-diff="${escapeHtml(d.name)}"${estimated ? ' data-est="1"' : ''} data-tip="All difficulties" aria-label="Show all difficulties"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>`
     : '';
 }
 // The eye opens a window (the same kind as a pack’s) listing every difficulty with the tiers it covers, each in its own colour, with the level’s own on top.
 // The rows only give information: nothing in the list can be chosen.
-function openDiffModal(name) {
+function openDiffModal(name, estimated = false) {
   const cur = DEMON_DIFFS.find(d => d.name === name);
   const m = fx.openModal({ title: 'Difficulties', wide: true });
   m.body.innerHTML = `
     ${cur ? `<div class="pack-view-top" style="--pack-bg:${cur.color};">
       <span class="pack-tier">${escapeHtml(cur.name)}</span>
       <span class="pack-view-stat"><strong>${escapeHtml(diffTierText(cur))}</strong></span>
-      <span class="pack-view-stat">this level’s difficulty</span>
+      <span class="pack-view-stat">${estimated ? 'estimated from the level below' : 'this level’s difficulty'}</span>
     </div>` : ''}
     <div class="pack-level-list diff-list">${DEMON_DIFFS.map(d => `<div class="completed-banner diff-row${d.name === name ? ' current' : ''}" style="--c:${d.color};">
       <span class="c-rank">${escapeHtml(diffTierText(d))}</span>
@@ -4427,12 +4785,12 @@ function openDiffModal(name) {
 }
 document.addEventListener('click', (e) => {
   const eye = e.target.closest('.diff-eye');
-  if (eye) openDiffModal(eye.dataset.diff);
+  if (eye) openDiffModal(eye.dataset.diff, eye.dataset.est === '1');
 });
 
 // ---- Custom copies (LDMs, bugfixes, ...): one request per level (GET levels/{id}/custom-copies). A single level's panel asks for them when it opens;
 // in multi-select a "Load custom copies" button asks. "View custom copies" shows up under the ID only when the level has some ----
-const ccCache = new Map(); // `${mode}:${level id}` -> { list, loading, failedAt }
+const ccCache = new CappedMap(200); // `${mode}:${level id}` -> { list, loading, failedAt }
 const CC_TYPE_COLORS = { BUGFIX: '#4ade80', LDM: '#38bdf8', 'GLOBED COPY': '#c084fc', OTHER: '#a1a1aa' };
 const ccKey = (mode, levelId) => `${mode}:${levelId}`;
 // One entry of the list (fields: id, level_id, copy_id, added_by, id_type, status, description, created_at) -> a copy.
@@ -4468,7 +4826,7 @@ function ccFillSlots() {
     if (c && c.loading) html = '<span class="cc-note">Loading custom copies…</span>';
     else if (c && c.list) html = c.list.length ? '<button type="button" class="cc-btn" data-cc-open>View custom copies</button>' : (multi ? '<span class="cc-note">No custom copies</span>' : '');
     else if (multi) html = `<button type="button" class="cc-btn" data-cc-load>${c && c.failedAt ? 'Retry custom copies' : 'Load custom copies'}</button>`;
-    if (slot.innerHTML !== html) slot.innerHTML = html;
+    if (slot.innerHTML !== html) morphPanel(() => { slot.innerHTML = html; }, { ghosts: false });
   });
 }
 // the single-level panel loads on its own; multi-select only shows what a button has loaded
@@ -4710,27 +5068,171 @@ function updateVideoBar() {
 }
 // ---- The badge for a minimised player: shown while a video keeps playing with the player closed ----
 function minimisedDock() { return [...docks].find(d => d.mode === 'hidden' && d.host === 'window' && d.userHidden) || null; }
-function updateMiniBadge() {
-  const badge = document.getElementById('miniBadge');
-  if (!badge) return;
-  const d = minimisedDock();
-  if (badge.hidden === !d) { /* unchanged */ } else badge.hidden = !d;
-  if (!d) return;
-  const title = badge.querySelector('.mini-badge-title'), toggle = badge.querySelector('[data-mb="toggle"]');
-  const tt = d.title || 'Video', tg = d.isPlaying() ? 'Pause' : 'Play';
-  if (title.textContent !== tt) title.textContent = tt;
-  if (toggle.textContent !== tg) toggle.textContent = tg;
+// Media keys (main.js registers them only while this says there is a minimised video): play/pause toggles it, next and previous move through the results of Find Video.
+let mediaWanted = null;
+function syncMediaKeys(d) {
+  const want = !!d && appSettings.mediaKeys !== false;
+  if (want === mediaWanted) return;
+  mediaWanted = want;
+  window.aredl.mediaActive(want).catch(() => {});
 }
-document.addEventListener('click', (e) => {
-  const b = e.target.closest('#miniBadge [data-mb]');
-  if (!b) return;
-  const d = minimisedDock();
+async function stepMinimisedResult(d, dir) {
+  const s = foundSession;
+  if (!s || !d.found || findVideoBusy || d.vid !== s.ids[s.i]) { showToast('There are no search results to move through'); return; }
+  findVideoBusy = true;
+  try {
+    for (let i = s.i + dir; i >= 0 && i < s.ids.length; i += dir) {
+      d.load(s.ids[i], true, 0); s.i = i;
+      const ok = await new Promise((resolve) => {
+        const t0 = Date.now();
+        const tick = setInterval(() => {
+          if (!docks.has(d)) { clearInterval(tick); resolve(true); }
+          else if (d.error) { clearInterval(tick); resolve(false); }
+          else if (d.playing || Date.now() - t0 > 7000) { clearInterval(tick); resolve(true); }
+        }, 200);
+      });
+      if (ok) return;
+    }
+    showToast(dir > 0 ? 'That was the last result' : 'That was the first result');
+  } finally { findVideoBusy = false; updateVideoBar(); }
+}
+if (window.aredl.onMediaKey) window.aredl.onMediaKey((key) => {
+  const qd = window.fx && fx.queueDock ? fx.queueDock() : null; // the video queue's player
+  if (qd && key !== 'toggle') { fx.queueStep(key === 'next' ? 1 : -1); return; }
+  const d = qd || minimisedDock();
   if (!d) return;
-  if (b.dataset.mb === 'toggle') d.command(d.isPlaying() ? 'pauseVideo' : 'playVideo');
-  else if (b.dataset.mb === 'show') d.popOut();
-  else if (b.dataset.mb === 'close') d.destroy();
+  if (key === 'toggle') d.command(d.isPlaying() ? 'pauseVideo' : 'playVideo');
+  else stepMinimisedResult(d, key === 'next' ? 1 : -1);
   setTimeout(updateVideoBar, 150);
 });
+// ---- The status bar: what is going on in the background ----
+// Chips side by side at the bottom of the window, each popping up when its thing starts and down when it ends: a minimised video (playing or paused),
+// the level data download, the song name lookup, a Google Drive sync. Settings › Appearance › Status bar switches it all off.
+const statusChips = new Map(); // key -> { el, sig, actions, leaving }
+const statusOn = () => appSettings.showStatusDock !== false;
+const statusDockEl = () => document.getElementById('statusDock');
+// spec: { icon: 'dot' | 'pause' | 'spin', text, sub, progress (0..1, or null for none), buttons: [{ act, label, tip }], onAct(act) }, or null to take the chip away
+function statusSet(key, spec, opts = {}) {
+  const dock = statusDockEl();
+  if (!dock) return;
+  let c = statusChips.get(key);
+  if (!spec || !statusOn()) {
+    if (!c || c.leaving) return;
+    c.leaving = true;
+    const el = c.el, gone = () => { el.remove(); if (statusChips.get(key) === c) statusChips.delete(key); };
+    if (document.body.classList.contains('no-motion') || c.el.classList.contains('pending')) gone();
+    else { el.classList.add('leaving'); setTimeout(gone, 240); }
+    return;
+  }
+  if (c && c.leaving) { c.el.remove(); statusChips.delete(key); c = null; } // (it came back while going away: a fresh one pops up)
+  if (!c) {
+    const el = document.createElement('div');
+    el.className = 'status-chip' + (opts.pending ? ' pending' : '');
+    el.dataset.st = key;
+    el.innerHTML = '<span class="status-ico"></span><span class="status-text"></span><span class="status-sub"></span><span class="status-bar"><i></i></span><span class="status-btns" style="display:contents"></span>';
+    dock.appendChild(el);
+    c = { el, sig: '', actions: spec.onAct || null, leaving: false, btnSig: '' };
+    statusChips.set(key, c);
+  }
+  c.actions = spec.onAct || null;
+  const el = c.el, q = (sel) => el.querySelector(sel);
+  const ico = q('.status-ico'), text = q('.status-text'), sub = q('.status-sub'), bar = q('.status-bar');
+  const cls = `status-ico ${spec.icon || 'dot'}`;
+  if (ico.className !== cls) ico.className = cls;
+  if (text.textContent !== (spec.text || '')) text.textContent = spec.text || '';
+  const sb = spec.sub || '';
+  if (sub.textContent !== sb) sub.textContent = sb;
+  sub.hidden = !sb;
+  const hasBar = typeof spec.progress === 'number';
+  if (bar.hidden === hasBar) bar.hidden = !hasBar;
+  if (hasBar) { const w = `${Math.round(Math.min(1, Math.max(0, spec.progress)) * 100)}%`, i = bar.firstElementChild; if (i.style.width !== w) i.style.width = w; }
+  const bsig = (spec.buttons || []).map(b => `${b.act}:${b.label || ''}`).join('|');
+  if (bsig !== c.btnSig) { // (the buttons are rebuilt only when they change, e.g. Pause to Play)
+    c.btnSig = bsig;
+    q('.status-btns').innerHTML = (spec.buttons || []).map(b => b.act === 'close'
+      ? `<button type="button" class="status-x" data-act="close" aria-label="${escapeHtml(b.tip || 'Stop')}" data-tip="${escapeHtml(b.tip || 'Stop')}">×</button>`
+      : `<button type="button" class="btn btn-ghost small-btn" data-act="${escapeHtml(b.act)}"${b.tip ? ` data-tip="${escapeHtml(b.tip)}"` : ''}>${escapeHtml(b.label)}</button>`).join('');
+  }
+}
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('#statusDock [data-act]');
+  if (!b) return;
+  const c = statusChips.get(b.closest('.status-chip').dataset.st);
+  if (c && c.actions) c.actions(b.dataset.act);
+});
+function renderStatusDockSetting() {
+  if (!statusOn()) { [...statusChips.keys()].forEach(k => statusSet(k, null)); return; }
+  updateMiniBadge(); // (the others come back with their next progress message)
+  lastBgStatus.forEach(fn => fn());
+}
+const lastBgStatus = new Map(); // what to draw again when the bar is switched back on
+$('#statusDockToggle').addEventListener('change', () => { setSetting('showStatusDock', $('#statusDockToggle').checked); renderStatusDockSetting(); });
+
+// a time left, as short text
+const statusEta = (secs) => (secs == null ? '' : secs < 60 ? `about ${Math.max(1, secs)} s left` : secs < 3600 ? `about ${Math.round(secs / 60)} min left` : `about ${Math.floor(secs / 3600)} h ${Math.round((secs % 3600) / 60)} min left`);
+// the level data download
+function statusLevelDl(p) {
+  const draw = () => {
+    if (!p || !p.running) { statusSet('leveldl', null); return; }
+    statusSet('leveldl', {
+      icon: 'spin', text: 'Downloading level data', progress: p.total ? p.done / p.total : null,
+      sub: `${p.done.toLocaleString()} of ${p.total.toLocaleString()}${p.etaSecs != null ? ` · ${statusEta(p.etaSecs)}` : ''}${p.message ? ` · ${p.message}` : ''}`,
+      buttons: [{ act: 'close', tip: 'Stop the download' }],
+      onAct: () => window.aredl.levelDlStop(),
+    });
+  };
+  if (p && p.running) lastBgStatus.set('leveldl', draw); else lastBgStatus.delete('leveldl');
+  draw();
+}
+if (window.aredl.onLevelDlProgress) window.aredl.onLevelDlProgress(statusLevelDl);
+if (window.aredl.levelDlStatus) window.aredl.levelDlStatus().then(statusLevelDl).catch(() => {});
+// the song name lookup
+function statusSongBulk(p) {
+  const draw = () => {
+    if (!p || !p.running) { statusSet('songdl', null); return; }
+    const secs = p.done >= 3 && p.startedAt ? Math.round(((p.total - p.done) * (Date.now() - p.startedAt)) / p.done / 1000) : null;
+    statusSet('songdl', {
+      icon: 'spin', text: 'Looking up song names', progress: p.total ? p.done / p.total : null,
+      sub: `${p.done.toLocaleString()} of ${p.total.toLocaleString()}${secs != null ? ` · ${statusEta(secs)}` : ''}`,
+      buttons: [{ act: 'close', tip: 'Stop the lookup' }],
+      onAct: () => window.aredl.songBulkStop(),
+    });
+  };
+  if (p && p.running) lastBgStatus.set('songdl', draw); else lastBgStatus.delete('songdl');
+  draw();
+}
+if (window.aredl.onSongBulkProgress) window.aredl.onSongBulkProgress(statusSongBulk);
+if (window.aredl.songBulkStatus) window.aredl.songBulkStatus().then(statusSongBulk).catch(() => {});
+// a Google Drive sync (shown only when it lasts a moment, so the quick background ones don't flash)
+let syncChipTimer = 0;
+if (window.aredl.onSyncBusy) window.aredl.onSyncBusy((busy) => {
+  clearTimeout(syncChipTimer);
+  if (busy) syncChipTimer = setTimeout(() => statusSet('sync', { icon: 'spin', text: 'Syncing with Google Drive', progress: null }), 700);
+  else statusSet('sync', null);
+});
+
+// the minimised video (the chip is also what a minimising player glides into, see keepPlaying)
+function videoChipSpec(d) {
+  const playing = d.isPlaying();
+  return {
+    icon: playing ? 'dot' : 'pause', text: playing ? 'Playing in the background' : 'Paused', sub: d.title || 'Video', progress: null,
+    buttons: [{ act: 'toggle', label: playing ? 'Pause' : 'Play' }, { act: 'show', label: 'Show', tip: 'Bring the player back' }, { act: 'close', tip: 'Stop the video' }],
+    onAct: (act) => {
+      const dd = minimisedDock();
+      if (!dd) return;
+      if (act === 'toggle') dd.command(dd.isPlaying() ? 'pauseVideo' : 'playVideo');
+      else if (act === 'show') dd.popOut();
+      else if (act === 'close') dd.destroy();
+      setTimeout(updateVideoBar, 150);
+    },
+  };
+}
+function updateMiniBadge() {
+  const d = minimisedDock();
+  syncMediaKeys(d || (window.fx && fx.queueDock ? fx.queueDock() : null));
+  if (!d) { statusSet('video', null); return; }
+  statusSet('video', videoChipSpec(d));
+}
 setInterval(updateVideoBar, 400);
 function gddlText(level) { return level.gddl_tier != null ? fmtTier(level.gddl_tier) : '—'; }
 function enjText(level) { return level.edel_enjoyment != null ? Math.round(level.edel_enjoyment) + '%' : '—'; }
@@ -4806,21 +5308,136 @@ function linkifyLevels(text, selfLevelId) {
   return out + escapeHtml(text.slice(cursor));
 }
 
+// ---- GD level details (Settings › GD level details) ----
+// Length, objects, downloads, likes, rate type and the in-game description, from the game server: one request per level, only while the setting is on,
+// kept for the session (Refresh asks again). The rate picture is the only thing loaded from gdbrowser.com.
+const gdInfoCache = new CappedMap(300);   // game level id -> the answer
+const gdInflight = new Map();    // game level id -> the request on its way
+let gdSeq = 0;                   // tells a newer drawing of a zone from the one a late answer belongs to
+function loadGdLevel(id) {
+  const key = String(id);
+  if (!gdDetailsOn()) return Promise.resolve({ ok: false, off: true }); // never asked while the setting is off
+  if (gdInfoCache.has(key)) return Promise.resolve(gdInfoCache.get(key));
+  if (!gdInflight.has(key)) {
+    gdInflight.set(key, Promise.resolve(window.aredl.getGdLevel(key)).catch(() => ({ ok: false })).then((r) => {
+      if (r && r.ok) { gdInfoCache.set(key, r); adoptGdSong(key, r); }
+      return r;
+    }).finally(() => gdInflight.delete(key)));
+  }
+  return gdInflight.get(key);
+}
+function gdRatePicUrl(rate) { return `${GD_RATE_PICS}demon-extreme${rate === 'rated' ? '' : '-' + rate}.png`; }
+// The card is the same whatever it shows: only its text differs (`loading` fills it with placeholders, so it keeps its shape while the reply is on its way).
+function gdDetailsHtml(info, { loading = false, descMin = 0 } = {}) {
+  const rate = !loading && info.rate ? Pure.GD_RATES[info.rate] : null;
+  const rateHtml = loading
+    ? '<span class="gd-rate gd-unrated" data-fx="text" data-fx-key="gd:rate">…</span>'
+    : rate
+      ? `<span class="gd-rate" style="--rc:${rate.color}" data-fx="text" data-fx-key="gd:rate"><img class="gd-rate-pic" data-gd-rate="${info.rate}" alt="" hidden><span class="gd-rate-name">${escapeHtml(rate.label)}</span></span>`
+      : '<span class="gd-rate gd-unrated" data-fx="text" data-fx-key="gd:rate">Not rated</span>';
+  const length = !loading && info.length != null ? Pure.GD_LENGTHS[info.length] : '';
+  const stat = (key, label, value) => `<div class="gd-stat"><div class="stat-label">${label}</div><div class="gd-value" data-fx="text" data-fx-key="gd:${key}">${value}</div></div>`;
+  const ok = !loading;
+  const coins = ok ? (info.coins > 0 ? `${info.coins} · ${info.coinsVerified ? 'verified' : 'unverified'}` : 'None') : '—';
+  const unit = ok && info.length === 5 ? 'moons' : 'stars';
+  const ext = gdExtendedOn() ? `<div class="gd-stats gd-ext">
+      ${stat('creator', 'Creator', ok ? escapeHtml(info.creator) || '—' : '—')}
+      ${stat('stars', 'Stars', ok && info.stars > 0 ? `${info.stars} ${unit}` : '—')}
+      ${stat('copied', 'Copied from', ok ? (info.copiedFrom > 0 ? `<span class="copyable" data-copy="${info.copiedFrom}" data-copy-label="Level ID" title="Click to copy">${info.copiedFrom}</span>` : 'Original') : '—')}
+      ${stat('uploaded', 'Uploaded', ok && info.uploaded ? `${escapeHtml(info.uploaded)} ago` : '—')}
+      ${stat('updated', 'Updated', ok && info.updated ? `${escapeHtml(info.updated)} ago` : '—')}
+      ${stat('editor', 'Editor time', ok ? Pure.formatEditorTime(info.editorTime) || '—' : '—')}
+    </div>` : '';
+  const desc = loading ? 'Loading…' : info.description ? escapeHtml(info.description) : 'No in-game description.';
+  const descCls = loading || info.description ? '' : ' gd-desc-empty';
+  return `<div class="gd-details"${loading ? '' : ' data-gd-full'} data-fx="box" data-fx-key="gd">
+    <div class="gd-head"><span class="gd-title">GD level details</span>${rateHtml}</div>
+    <div class="gd-stats">
+      ${stat('length', 'Length', loading ? '—' : escapeHtml(length) || '—')}
+      ${stat('objects', 'Objects', !loading && info.objects > 0 ? Pure.formatGdCount(info.objects, { cap: Pure.GD_OBJECT_CAP }) : '—')}
+      ${stat('downloads', 'Downloads', loading ? '—' : Pure.formatGdCount(info.downloads))}
+      ${stat('likes', 'Likes', loading ? '—' : Pure.formatGdCount(info.likes))}
+      ${stat('coins', 'Coins', coins)}
+      ${stat('version', 'Game version', ok ? Pure.formatGdVersion(info.gameVersion) || '—' : '—')}
+    </div>
+    ${ext}
+    <p class="gd-desc${descCls}" data-fx="text" data-fx-key="gd:desc"${loading && descMin > 0 ? ` style="min-height:${Math.round(descMin)}px"` : ''}>${desc}</p>
+    ${loading ? '' : rawDetails('Game server reply', { reply: info.raw || '', parsed: Object.fromEntries(Object.entries(info).filter(([k]) => k !== 'raw' && k !== 'ok')) })}
+  </div>`;
+}
+function gdNoteHtml(text, retry) {
+  return `<div class="gd-details" data-fx="box" data-fx-key="gd"><div class="gd-head"><span class="gd-title">GD level details</span>${retry ? '<button type="button" class="btn btn-ghost small-btn" data-gd-retry>Try again</button>' : ''}</div><div class="gd-note">${escapeHtml(text)}</div></div>`;
+}
+// the rate picture appears once it has loaded; a missing one just leaves the rate's name
+function hydrateGdPics(root) {
+  root.querySelectorAll('img[data-gd-rate]').forEach((img) => {
+    const url = gdRatePicUrl(img.dataset.gdRate);
+    img.onload = () => { logPic(url, true); morphPanel(() => { img.hidden = false; }, { ghosts: false }); };
+    img.onerror = () => { logPic(url, false); };
+    img.src = url;
+  });
+}
+// Fills (or empties) one zone of the panel for a level. A zone that already shows that level is left alone unless `force` is set.
+// A card that is already there stays while the next level's reply is on its way (its text then fades to the new text); after a moment it shows placeholders.
+function renderGdZone(zoneId, level, { force = false } = {}) {
+  const zone = document.getElementById(zoneId);
+  if (!zone) return;
+  if (!gdDetailsOn() || !level || level.level_id == null) {
+    morphPanel(() => { zone.innerHTML = ''; delete zone.dataset.gdLevel; delete zone.dataset.gdState; });
+    return;
+  }
+  const id = String(level.level_id);
+  if (!force && zone.dataset.gdLevel === id && zone.dataset.gdState) return;
+  const seq = ++gdSeq;
+  zone.dataset.gdLevel = id;
+  zone.dataset.gdSeq = String(seq);
+  const show = (r) => morphPanel(() => {
+    zone.dataset.gdState = r && r.ok ? 'done' : 'failed';
+    zone.innerHTML = r && r.ok ? gdDetailsHtml(r) : gdNoteHtml('The details couldn’t be loaded from the game server.', true);
+    if (r && r.ok) { hydrateGdPics(zone); if (adoptGdSong(level.level_id, r) || gdSongs.has(String(level.level_id))) refreshSongStats(); } // (a song the list lacks fills the Song box above, in the same change)
+  });
+  if (gdInfoCache.has(id)) { show(gdInfoCache.get(id)); return; }
+  const had = !!zone.querySelector('.gd-details[data-gd-full]');
+  const descH = had ? (zone.querySelector('.gd-desc') || {}).offsetHeight || 0 : 0;
+  zone.dataset.gdState = 'loading';
+  const placeholders = () => morphPanel(() => { zone.innerHTML = gdDetailsHtml(null, { loading: true, descMin: descH }); });
+  let timer = 0;
+  if (had) timer = setTimeout(() => { if (zone.isConnected && zone.dataset.gdSeq === String(seq) && zone.dataset.gdState === 'loading') placeholders(); }, 160);
+  else placeholders();
+  loadGdLevel(id).then((r) => {
+    clearTimeout(timer);
+    if (!document.body.contains(zone) || zone.dataset.gdSeq !== String(seq) || !gdDetailsOn()) return;
+    show(r);
+  });
+}
+// draws the zones of whatever is open again (the setting changed, Try again, Refresh)
+function refreshGdZones(opts = { force: true }) {
+  const single = document.getElementById('panelGdZone');
+  if (single) {
+    const level = state.multi.size < 2 && state.selectedId != null ? state.levels.find(l => String(l.id) === String(state.selectedId)) : null;
+    renderGdZone('panelGdZone', level, opts);
+  }
+  const multi = document.getElementById('multiGdZone');
+  if (multi) renderGdZone('multiGdZone', state.multi.size >= 2 ? viewedMultiLevel() : null, opts);
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-gd-retry]')) refreshGdZones(); });
+
 // Shows the single-level panel. (The video itself lives in the video dock, outside
 // this panel, so re-rendering the panel never restarts it.)
 function applyDetailHtml(html) {
-  $('#detailInner').innerHTML = html;
+  morphPanel(() => { $('#detailInner').innerHTML = html; }); // (blocks in both levels glide, new ones fade in, old ones fade out)
 }
 
 // One box of the level info grid; a box with nothing to show is left out (the Song box is always shown).
-function factHtml(label, has, valueHtml, { attrs = '', cls = '' } = {}) {
+function factHtml(label, has, valueHtml, { attrs = '', cls = '', slot = '' } = {}) {
   if (!has) return '';
-  return `<div class="stat-plain${cls === 'fact-song' ? ' fact-song' : ''}"><div class="stat-label">${label}</div><div class="stat-value${cls && cls !== 'fact-song' ? ' ' + cls : ''}"${attrs ? ' ' + attrs : ''}>${valueHtml}</div></div>`;
+  const fx = (part) => (slot ? ` data-fx="text" data-fx-key="fact:${slot}:${part}"` : '');
+  return `<div class="stat-plain${cls === 'fact-song' ? ' fact-song' : ''}"><div class="stat-label"${fx('label')}>${label}</div><div class="stat-value${cls && cls !== 'fact-song' ? ' ' + cls : ''}"${attrs ? ' ' + attrs : ''}${fx('value')}>${valueHtml}</div></div>`;
 }
 // The level info is always two rows: Level ID, List Points and Edel Enjoyment on top; Song, NLW Tier, GDDL Tier and Difficulty below (Song is always in the bottom row).
-function factRowHtml(boxes) {
+function factRowHtml(boxes, rowKey = '') {
   const html = boxes.join('');
-  return html ? `<div class="fact-row">${html}</div>` : '';
+  return html ? `<div class="fact-row"${rowKey ? ` data-fx="row" data-fx-key="row:${rowKey}"` : ''}>${html}</div>` : '';
 }
 // ---- Level panel layout touches ----
 // 1) The text in a level info box grows (up to 30px) while it still fits its box on one line and the rows do not get taller, so a short value fills its box
@@ -4828,6 +5445,8 @@ function factRowHtml(boxes) {
 function fitLevelFacts() {
   document.querySelectorAll('#detailInner .level-facts').forEach((grid) => {
     if (!grid.offsetWidth) return;
+    const sig = `${grid.offsetWidth}|${grid.querySelectorAll('.stat-plain:not([hidden])').length}|${grid.textContent}`;
+    if (grid._fitSig === sig) return; // (nothing that decides the sizes has changed since the last fit)
     const vals = [...grid.querySelectorAll('.fact-row > .stat-plain:not([hidden]) > .stat-value')];
     const rows = [...grid.querySelectorAll(':scope > .fact-row')];
     vals.forEach(v => { v.style.fontSize = ''; });
@@ -4847,6 +5466,7 @@ function fitLevelFacts() {
       while (hi - lo > 0.5) { const mid = (lo + hi) / 2; if (fits(mid)) lo = mid; else hi = mid; }
       v.style.fontSize = lo > b ? Math.floor(lo * 2) / 2 + 'px' : '';
     });
+    grid._fitSig = sig;
   });
 }
 // 2) The video bar sits beside the video's top-right corner while the panel is wide enough, above the video (compact) when it is not.
@@ -4870,11 +5490,24 @@ function queueDetailLayout() {
   window.addEventListener('resize', queueDetailLayout);
   if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueDetailLayout);
 })();
+// The levels the person opened, newest first (kept on this computer, not synced): the command palette lists them when nothing is typed. A level that the app
+// selects by itself before any click or key (the first one at start) is not counted.
+let userInteracted = false;
+['mousedown', 'keydown'].forEach(ev => window.addEventListener(ev, () => { userInteracted = true; }, { capture: true, once: true }));
+function noteRecentLevel(level) {
+  if (!userInteracted || !level || level.level_id == null) return;
+  const mode = modeOfLevel(level);
+  const list = (Array.isArray(appSettings.recentLevels) ? appSettings.recentLevels : []).filter(r => !(String(r.level_id) === String(level.level_id) && r.mode === mode));
+  list.unshift({ level_id: level.level_id, mode, name: String(level.name || '').slice(0, 80), position: level.position ?? null });
+  setSetting('recentLevels', list.slice(0, 10));
+}
 function selectLevel(level, { force = false } = {}) {
   // Clicking the level that's already open (and fully shown) does nothing - no re-fetching.
   const stageNow = document.getElementById('videoStage');
   if (!force && state.multi.size < 2 && String(state.selectedId) === String(level.id)
       && state.detailLoaded === level.id && stageNow && !stageNow.classList.contains('multi')) return;
+  noteRecentLevel(level);
+  try { window.aredl.playerWarm(); } catch { /* the video just starts a little later */ } // a video usually follows: its connection and player window get ready now
   state.detailLoaded = null;
   state.multiShownId = null;
   state.multi.clear(); // a normal selection always leaves multi-select
@@ -4893,37 +5526,55 @@ function selectLevel(level, { force = false } = {}) {
   const diffHtml = diffCellHtml(level);
 
   const detailHtml = `
-    <h2 class="detail-title">${level.position != null ? `<span class="title-pos">#${level.position}</span><span class="title-divider"></span>` : ''}${escapeHtml(level.name)}${levelToolsHtml(level, { follow: true, song: true })}</h2>
+    <h2 class="detail-title">${level.position != null ? `<span class="title-pos" data-fx="text" data-fx-key="title:pos">#${level.position}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span>` : ''}<span class="title-name" data-fx="text" data-fx-key="title:name">${escapeHtml(level.name)}</span>${levelToolsHtml(level, { follow: true, song: true, fxKey: 'title:tools' })}</h2>
     <div class="detail-inner">
       ${videoStageHtml(false)}
-      <p class="detail-desc">${desc}</p>
-      <div class="video-tags">${(level.tags || []).map(t => {
+      <p class="detail-desc" data-fx="text" data-fx-key="desc">${desc}</p>
+      <div class="video-tags" data-fx="chips" data-fx-key="tags">${(level.tags || []).map(t => {
         const key = t.toLowerCase();
         const mode = state.tagFilters[key] || '';
         return `<span class="tag-pill ${mode}" data-apply-tag="${escapeHtml(key)}">${escapeHtml(t)}</span>`;
       }).join('')}</div>
-      <div class="stat-plain-grid level-facts">
+      <div class="stat-plain-grid level-facts" data-fx="facts" data-fx-key="facts">
         ${factRowHtml([
-          factHtml('Level ID', level.level_id != null, levelIdHtml),
-          factHtml('List Points', level.points != null, formatPoints(level.points)),
-          factHtml('Edel Enjoyment', level.edel_enjoyment != null, enj),
-        ])}
+          factHtml('Level ID', level.level_id != null, levelIdHtml, { slot: 'id' }),
+          factHtml('List Points', level.points != null, formatPoints(level.points), { slot: 'points' }),
+          factHtml('Edel Enjoyment', level.edel_enjoyment != null, enj, { slot: 'enj' }),
+        ], 'top')}
         ${factRowHtml([
-          factHtml('Song', true, songHtml, { attrs: `data-song-stat="${escapeHtml(level.song ?? '')}" data-song-level="${escapeHtml(level.level_id ?? '')}"`, cls: 'fact-song' }),
-          factHtml('NLW Tier', !!level.nlw_tier, escapeHtml(level.nlw_tier || '')),
-          factHtml('GDDL Tier', level.gddl_tier != null, gddl),
-          factHtml('Difficulty', !!diffHtml, diffHtml, { cls: 'diff-value' }),
-        ])}
+          factHtml('Song', true, songHtml, { attrs: `data-song-stat="${escapeHtml(level.song ?? '')}" data-song-level="${escapeHtml(level.level_id ?? '')}"`, cls: 'fact-song', slot: 'song' }),
+          factHtml('NLW Tier', !!level.nlw_tier, escapeHtml(level.nlw_tier || ''), { slot: 'nlw' }),
+          factHtml('GDDL Tier', level.gddl_tier != null, gddl, { slot: 'gddl' }),
+          factHtml(diffLabelFor(level), !!diffHtml, diffHtml, { cls: 'diff-value', slot: 'diff' }),
+        ], 'bottom')}
       </div>
+      <div id="panelGdZone"></div>
       <div id="panelCreditsZone"></div>
-      <div id="panelHistoryZone"></div>
+      <div id="panelHistoryZone" data-fx="text" data-fx-key="history"></div>
     </div>
   `;
-  applyDetailHtml(detailHtml);
-  ccRefresh(level, false);
-
-  loadLevelDetail(level);
-  loadLevelHistory(level);
+  // One change for the whole panel: whatever is known at once (the saved details, the game server's saved reply, the credits) is part of it, so everything
+  // is laid out in its final size before anything moves. The GD card stays where it is (only its text changes), and the credits keep their height while they load.
+  const commit = () => {
+    if (String(state.selectedId) !== String(level.id) || state.multi.size >= 2) return; // another level was chosen while this one was gathered
+    const gdOld = document.getElementById('panelGdZone');
+    const gdKeep = gdOld && gdOld.querySelector('.gd-details[data-gd-full]') ? gdOld : null;
+    const creditsH = (document.getElementById('panelCreditsZone') || {}).offsetHeight || 0;
+    morphPanel(() => {
+      $('#detailInner').innerHTML = detailHtml;
+      if (gdKeep) { const fresh = document.getElementById('panelGdZone'); if (fresh) fresh.replaceWith(gdKeep); }
+      renderGdZone('panelGdZone', level);
+      ccRefresh(level, false);
+      loadLevelDetail(level);
+      const cz = document.getElementById('panelCreditsZone');
+      if (cz && !cz.firstElementChild) holdZone(cz, creditsH);
+      loadLevelHistory(level);
+    });
+  };
+  // A level whose data is all known opens at once. Otherwise the open level stays for a moment while the data is fetched together (at most 0.45s), so the new one
+  // appears complete in one transition instead of arriving piece by piece. The first level of a blank panel just opens (its pieces fade in as they arrive).
+  if (!document.getElementById('videoStage') || levelDataReady(level)) commit();
+  else Promise.race([prefetchLevel(level), new Promise(r => setTimeout(r, 450))]).then(commit);
   loadLevelRecords(level);
   pushNavState();
 }
@@ -4982,7 +5633,9 @@ function updateMultiCaption(i) {
   const l = multiOrder[i];
   const el = document.getElementById('multiCaption');
   if (!l || !el) return;
-  el.innerHTML = `${l.position != null ? `<span class="multi-caption-pos">#${l.position}</span>` : ''}<span class="multi-caption-name">${escapeHtml(l.name)}</span>${levelToolsHtml(l, { follow: true, song: true })}<span class="multi-caption-count">${i + 1} / ${multiOrder.length}</span>`;
+  morphPanel(() => {
+    el.innerHTML = `${l.position != null ? `<span class="multi-caption-pos" data-fx="text" data-fx-key="cap:pos">#${l.position}</span>` : ''}<span class="multi-caption-name" data-fx="text" data-fx-key="cap:name">${escapeHtml(l.name)}</span>${levelToolsHtml(l, { follow: true, song: true, end: true, fxKey: 'cap:tools' })}<span class="multi-caption-count" data-fx="text" data-fx-key="cap:count">${i + 1} / ${multiOrder.length}</span>`;
+  });
 }
 
 // Show one level of the selection in the video area; the background and the
@@ -4998,9 +5651,7 @@ function showMultiLevel(i) {
   state.selectedId = level.id;
   pushNavState(); // each level you step to in a range is its own back/forward step
   const seq = ++multiViewSeq;
-  updateMultiCaption(i);
-
-  updateMultiViewedUi();
+  morphPanel(() => { updateMultiCaption(i); updateMultiViewedUiNow(); }); // (one change: everything of the new level fades or glides together)
 
   // Records and position history are not fetched automatically in a level
   // range - a button loads them. Anything already loaded this session shows straight away.
@@ -5008,12 +5659,12 @@ function showMultiLevel(i) {
   else showRecordsLoadButton();
   const historyZone = document.getElementById('panelHistoryZone');
   if (multiHistoryCache.has(level.level_id)) loadLevelHistory(level);
-  else if (historyZone) historyZone.innerHTML = `<div class="section-label">Position History</div><button class="btn btn-ghost" data-multi-load="history">Load position history</button>`;
+  else if (historyZone) setPanelHtml(historyZone, `<div class="section-label">Position History</div><button class="btn btn-ghost" data-multi-load="history">Load position history</button>`);
 
   const zone = document.getElementById('panelVideoZone');
   const cached = detailCache.get(level.level_id);
   if (cached) { renderLevelDetail(cached); return; }
-  if (zone) { delete zone.dataset.level; zone.innerHTML = '<div class="spinner" style="margin:60px auto;"></div>'; }
+  if (zone) { delete zone.dataset.level; zone.innerHTML = videoSkeletonHtml(); }
   window.aredl.getLevelDetail(level.level_id, modeOfLevel(level)).then(data => {
     detailCache.set(level.level_id, data);
     rememberPublisher(data);
@@ -5095,9 +5746,7 @@ function renderMultiCredits() {
   } else if (creatorsPending) {
     rows.push(['Creator', 'Loading…']);
   }
-  zone.innerHTML = rows.length
-    ? `<div class="credits-list">${rows.map(([k, v]) => `<div class="credit-row"><span class="credit-label">${escapeHtml(k)}</span><span class="credit-value">${v}</span></div>`).join('')}</div>`
-    : '';
+  setPanelHtml(zone, creditsHtml(rows));
 }
 
 function markCurrentPublisher() { renderMultiCredits(); }
@@ -5106,6 +5755,9 @@ function markCurrentPublisher() { renderMultiCredits(); }
 // its own stats, the individual numbers in brackets, which tags it has, and
 // which publisher is its own.
 function updateMultiViewedUi() {
+  morphPanel(updateMultiViewedUiNow);
+}
+function updateMultiViewedUiNow() {
   const level = viewedMultiLevel();
   if (!level || !document.querySelector('.multi-video-zone')) return;
   const set = (id, html) => { const el = document.getElementById(id); if (el) el.innerHTML = html; };
@@ -5118,12 +5770,14 @@ function updateMultiViewedUi() {
   set('multiNlw', escapeHtml(level.nlw_tier || ''));
   set('multiGddl', level.gddl_tier != null ? escapeHtml(gddlText(level)) : '');
   set('multiDiff', diffCellHtml(level));
+  set('multiDiffLabel', diffLabelFor(level));
   // a box with nothing to show is hidden for this level (the Song box never is)
   const showFact = (id, has) => { const box = document.getElementById(id) && document.getElementById(id).closest('.stat-plain'); if (box) box.hidden = !has; };
   showFact('multiLevelId', level.level_id != null);
   showFact('multiNlw', !!level.nlw_tier);
   showFact('multiGddl', level.gddl_tier != null);
   showFact('multiDiff', !!document.getElementById('multiDiff').innerHTML);
+  renderGdZone('multiGdZone', level);
   ccRefresh(level, true);
   const own = new Set((level.tags || []).map(t => String(t).toLowerCase()));
   document.querySelectorAll('#multiTags .tag-pill').forEach(el => el.classList.toggle('in-level', own.has(el.dataset.applyTag)));
@@ -5179,46 +5833,57 @@ function renderMultiSelection() {
   const panelExists = !!(stageEl && stageEl.classList.contains('multi'));
 
   if (!panelExists) {
-    const titleHtml = `<h2 class="detail-title"><span class="title-pos" id="multiRange">${escapeHtml(range)}</span><span class="title-divider"></span>Level Range<span class="multi-badge" id="multiCount">${escapeHtml(countText)}</span></h2>`;
+    const titleHtml = `<h2 class="detail-title"><span class="title-pos" id="multiRange" data-fx="text" data-fx-key="title:pos">${escapeHtml(range)}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span><span class="title-name" data-fx="text" data-fx-key="title:name">Level Range</span><span class="multi-badge" id="multiCount" data-fx="text" data-fx-key="title:badge">${escapeHtml(countText)}</span></h2>`;
     const restHtml = `
-        <p class="detail-desc" id="multiDesc"></p>
-        <div class="video-tags" id="multiTags">${tagsHtml}</div>
-        <div class="stat-plain-grid level-facts">
-          <div class="fact-row">
-            <div class="stat-plain"><div class="stat-label">Level ID</div><div class="stat-value" id="multiLevelId">—</div></div>
-            <div class="stat-plain"><div class="stat-label">Combined List Points</div><div class="stat-value"><span id="multiPoints">${formatPoints(totalPoints)}</span> <span class="stat-indiv" id="multiPointsIndiv"></span></div></div>
-            <div class="stat-plain"><div class="stat-label">Average EDEL Enjoyment</div><div class="stat-value"><span id="multiEnj">${enj}</span> <span class="stat-indiv" id="multiEnjIndiv"></span></div></div>
+        <p class="detail-desc" id="multiDesc" data-fx="text" data-fx-key="desc"></p>
+        <div class="video-tags" id="multiTags" data-fx="chips" data-fx-key="tags">${tagsHtml}</div>
+        <div class="multi-actions" id="multiActions">
+          <button type="button" class="btn btn-ghost small-btn" data-multi-act="fav" data-tip="Add every selected level to your favourites">Favourite all</button>
+          <button type="button" class="btn btn-ghost small-btn" data-multi-act="follow" data-tip="Follow every selected level">Follow all</button>
+          <button type="button" class="btn btn-ghost small-btn" data-multi-act="list" data-tip="Add every selected level to one of your lists">Add all to a list…</button>
+          <button type="button" class="btn btn-ghost small-btn" data-multi-act="queue" data-tip="Add the videos of every selected level to the video queue">Queue all videos</button>
+        </div>
+        <div class="stat-plain-grid level-facts" data-fx="facts" data-fx-key="facts">
+          <div class="fact-row" data-fx="row" data-fx-key="row:top">
+            <div class="stat-plain"><div class="stat-label" data-fx="text" data-fx-key="fact:id:label">Level ID</div><div class="stat-value" id="multiLevelId" data-fx="text" data-fx-key="fact:id:value">—</div></div>
+            <div class="stat-plain"><div class="stat-label" data-fx="text" data-fx-key="fact:points:label">Combined List Points</div><div class="stat-value" data-fx="text" data-fx-key="fact:points:value"><span id="multiPoints">${formatPoints(totalPoints)}</span> <span class="stat-indiv" id="multiPointsIndiv"></span></div></div>
+            <div class="stat-plain"><div class="stat-label" data-fx="text" data-fx-key="fact:enj:label">Average EDEL Enjoyment</div><div class="stat-value" data-fx="text" data-fx-key="fact:enj:value"><span id="multiEnj">${enj}</span> <span class="stat-indiv" id="multiEnjIndiv"></span></div></div>
           </div>
-          <div class="fact-row">
-            <div class="stat-plain fact-song"><div class="stat-label">Song</div><div class="stat-value" id="multiSong">—</div></div>
-            <div class="stat-plain"><div class="stat-label">NLW Tier</div><div class="stat-value" id="multiNlw">—</div></div>
-            <div class="stat-plain"><div class="stat-label">GDDL Tier</div><div class="stat-value" id="multiGddl">—</div></div>
-            <div class="stat-plain"><div class="stat-label">Difficulty</div><div class="stat-value diff-value" id="multiDiff">—</div></div>
+          <div class="fact-row" data-fx="row" data-fx-key="row:bottom">
+            <div class="stat-plain fact-song"><div class="stat-label" data-fx="text" data-fx-key="fact:song:label">Song</div><div class="stat-value" id="multiSong" data-fx="text" data-fx-key="fact:song:value">—</div></div>
+            <div class="stat-plain"><div class="stat-label" data-fx="text" data-fx-key="fact:nlw:label">NLW Tier</div><div class="stat-value" id="multiNlw" data-fx="text" data-fx-key="fact:nlw:value">—</div></div>
+            <div class="stat-plain"><div class="stat-label" data-fx="text" data-fx-key="fact:gddl:label">GDDL Tier</div><div class="stat-value" id="multiGddl" data-fx="text" data-fx-key="fact:gddl:value">—</div></div>
+            <div class="stat-plain"><div class="stat-label" id="multiDiffLabel" data-fx="text" data-fx-key="fact:diff:label">Difficulty</div><div class="stat-value diff-value" id="multiDiff" data-fx="text" data-fx-key="fact:diff:value">—</div></div>
           </div>
         </div>
+        <div id="multiGdZone"></div>
         <div id="multiCreditsZone"></div>
-        <div id="multiPacksZone" class="multi-packs-zone"></div>
-        <div id="panelHistoryZone"></div>`;
+        <div id="multiPacksZone" class="multi-packs-zone" data-fx="text" data-fx-key="multipacks"></div>
+        <div id="panelHistoryZone" data-fx="text" data-fx-key="history"></div>`;
     const oldTitle = document.querySelector('#detailInner > .detail-title');
     if (stageEl && oldTitle) {
       // Turn the open single-level panel into the range panel in place: swap the
       // title and everything under the video, but keep the video element itself.
-      oldTitle.outerHTML = titleHtml;
-      const inner = stageEl.parentElement;
-      [...inner.children].forEach(ch => { if (ch !== stageEl) ch.remove(); });
-      inner.insertAdjacentHTML('beforeend', restHtml);
-      stageEl.classList.add('multi');
-      stageEl.querySelector('#panelVideoZone').classList.add('multi-video-zone');
+      morphPanel(() => {
+        oldTitle.outerHTML = titleHtml;
+        const inner = stageEl.parentElement;
+        [...inner.children].forEach(ch => { if (ch !== stageEl) ch.remove(); });
+        inner.insertAdjacentHTML('beforeend', restHtml);
+        stageEl.classList.add('multi');
+        stageEl.querySelector('#panelVideoZone').classList.add('multi-video-zone');
+      });
     } else {
-      $('#detailInner').innerHTML = `${titleHtml}<div class="detail-inner">${videoStageHtml(true)}${restHtml}</div>`;
+      applyDetailHtml(`${titleHtml}<div class="detail-inner">${videoStageHtml(true)}${restHtml}</div>`);
     }
   } else {
     // Panel already showing: refresh just the summary so the video doesn't restart.
-    $('#multiRange').textContent = range;
-    $('#multiCount').textContent = countText;
-    $('#multiTags').innerHTML = tagsHtml;
-    $('#multiPoints').textContent = formatPoints(totalPoints);
-    $('#multiEnj').textContent = enj;
+    morphPanel(() => {
+      $('#multiRange').textContent = range;
+      $('#multiCount').textContent = countText;
+      $('#multiTags').innerHTML = tagsHtml;
+      $('#multiPoints').textContent = formatPoints(totalPoints);
+      $('#multiEnj').textContent = enj;
+    });
   }
   { const eb = document.getElementById('multiEnj') && document.getElementById('multiEnj').closest('.stat-plain'); if (eb) eb.hidden = enj === '—'; }
   if (typeof renderMultiPacks === 'function') renderMultiPacks();
@@ -5267,7 +5932,7 @@ function renderMultiSelection() {
 
   const wantIdx = viewIdx < 0 ? 0 : viewIdx;
   if (!panelExists || viewIdx < 0 || String(levels[wantIdx].id) !== String(state.multiShownId)) showMultiLevel(wantIdx);
-  else { updateMultiCaption(viewIdx); updateMultiViewedUi(); }
+  else morphPanel(() => { updateMultiCaption(viewIdx); updateMultiViewedUiNow(); });
   pushNavState();
 }
 
@@ -5276,7 +5941,33 @@ function renderMultiSelection() {
 // record including a verification video link and resolved publisher/
 // verifier/creator names, not just the IDs the bulk list gives you).
 // ---------------------------------------------------------------------------
-const detailCache = new Map(); // level_id -> resolved detail JSON
+const detailCache = new CappedMap(400); // level_id -> resolved detail JSON
+const detailInflight = new Map();
+const historyCache = new CappedMap(200); // `${mode}:${level id}` -> the position history (kept so a level opens complete)
+const historyInflight = new Map();
+const historyKey = (level) => `${modeOfLevel(level)}:${level.level_id}`;
+function fetchLevelDetailData(level) {
+  const id = level.level_id;
+  if (detailCache.has(id)) return Promise.resolve(detailCache.get(id));
+  if (!detailInflight.has(id)) detailInflight.set(id, Promise.resolve(window.aredl.getLevelDetail(id, modeOfLevel(level))).then((d) => { detailCache.set(id, d); return d; }).finally(() => detailInflight.delete(id)));
+  return detailInflight.get(id);
+}
+function fetchLevelHistory(level) {
+  const key = historyKey(level);
+  if (historyCache.has(key)) return Promise.resolve(historyCache.get(key));
+  if (!historyInflight.has(key)) historyInflight.set(key, Promise.resolve(window.aredl.getLevelHistory(level.level_id, modeOfLevel(level))).then((d) => { historyCache.set(key, d); return d; }).finally(() => historyInflight.delete(key)));
+  return historyInflight.get(key);
+}
+// Everything a level shows besides what the list already has: the details, the creators, the position history and the game server's reply.
+function levelDataReady(level) {
+  return detailCache.has(level.level_id) && creatorsDone.has(level.level_id) && historyCache.has(historyKey(level))
+    && (!gdDetailsOn() || level.level_id == null || gdInfoCache.has(String(level.level_id)));
+}
+function prefetchLevel(level) {
+  const jobs = [fetchLevelDetailData(level).then(() => fetchCreators(level)), fetchLevelHistory(level)];
+  if (gdDetailsOn() && level.level_id != null) jobs.push(loadGdLevel(level.level_id));
+  return Promise.all(jobs.map(j => Promise.resolve(j).catch(() => null)));
+}
 
 function findYoutubeUrl(obj, seen = new Set()) {
   if (!obj || typeof obj !== 'object' || seen.has(obj)) return null;
@@ -5341,8 +6032,8 @@ function youtubeThumbId(url) {
 
 // everyone who verified the level (the API lists them under `verifications[].submitted_by`)
 // ---- Creators: GET /levels/{level_id}/creators (one request per level, remembered for the session) ----
-const creatorsCache = new Map(); // level_id -> Promise (in flight or done): a level is only ever asked once
-const creatorsDone = new Map();  // level_id -> the people, once known (for drawing without waiting)
+const creatorsCache = new CappedMap(600); // level_id -> Promise (in flight or done): a level is only ever asked once
+const creatorsDone = new CappedMap(600);  // level_id -> the people, once known (for drawing without waiting)
 function normalizeCreators(resp) {
   const arr = Array.isArray(resp) ? resp : (resp && (resp.creators || resp.data || resp.items || resp.results)) || [];
   return arr.map(x => (x && typeof x === 'object' && x.user && typeof x.user === 'object') ? x.user : x)
@@ -5469,6 +6160,7 @@ function applyPlayerState(d, st) { // YouTube's reports (from a player window, o
     d.stateKnown = true;
     d.playing = st.state === 1 || st.state === 3;
     if (d.playing && !was) onDockStartedPlaying(d);
+    if (st.state === 0 && d.queueRun && window.fx && fx.queueEnded) fx.queueEnded(d); // ended: the video queue plays the next one
   }
 }
 window.aredl.onPlayerState((st) => {
@@ -5520,9 +6212,15 @@ window.aredl.onWindowBack(() => {
 
 let dockSeq = 0;
 // ---- A minimised player ("Close the player, keep playing") ----
-// It shrinks into the Popout button when that button is on screen; otherwise it drops down below the app (half its size) and a notice says how to bring it back.
+// It glides into the status bar and turns into its chip, when the bar is on and nothing else is showing in it yet. Otherwise (the chip then just pops up) it shrinks
+// into the Popout button when that button is on screen, or drops down below the app (half its size).
 const MINIMISE_MS = 380; // (the same time in main.js)
-function minimiseTarget() {
+function minimiseTarget(dock) {
+  if (dock && statusOn() && statusChips.size === 0) {
+    statusSet('video', videoChipSpec(dock), { pending: true }); // (in place but hidden, to measure where the video is to go; shown when it arrives, see afterMinimise)
+    const c = statusChips.get('video');
+    if (c) { const r = c.el.getBoundingClientRect(); if (r.width > 20 && r.height > 10) return { pill: { left: r.left, top: r.top, width: r.width, height: r.height } }; }
+  }
   const btn = document.querySelector('[data-popout]');
   const scroller = document.getElementById('detailInner');
   if (btn && scroller && btn.offsetWidth > 0) {
@@ -5538,7 +6236,14 @@ function minimiseTarget() {
 }
 function afterMinimise(target, still = false) {
   updateVideoBar(); // (Popout is on from now: there is a video to bring back)
-  if (target.button) {
+  if (target.pill) { // the chip takes over as the video arrives (at once with Reduce motion)
+    setTimeout(() => {
+      const c = statusChips.get('video');
+      if (!c || !c.el.classList.contains('pending')) return;
+      c.el.classList.remove('pending');
+      if (!still) c.el.classList.add('morph-in');
+    }, still ? 0 : MINIMISE_MS - 90);
+  } else if (target.button) {
     setTimeout(() => {
       const b = document.querySelector('[data-popout]');
       if (!b) return;
@@ -5546,7 +6251,7 @@ function afterMinimise(target, still = false) {
       setTimeout(() => b.classList.remove('vbar-pulse'), 1000);
     }, still ? 0 : MINIMISE_MS - 60);
   } else {
-    setTimeout(() => showToast('Video minimised. It keeps playing (sound only). Use the badge below or Popout on a level’s page to bring it back.', 7000), still ? 0 : 200);
+    setTimeout(() => showToast(`Video minimised. It keeps playing (sound only). Use ${statusOn() ? 'the status bar below or ' : ''}Popout on a level’s page to bring it back.`, 7000), still ? 0 : 200);
   }
 }
 
@@ -5584,8 +6289,9 @@ class VideoDock {
     this.el = el; this.frame = el.querySelector('iframe');
     this.pageHostName = 'www.youtube.com'; this.triedNoCookie = false; this.pageArgs = { autoplay: !!autoplay, time: Number(time) || 0 };
     this.frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-    this.frame.addEventListener('load', () => { this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
+    this.frame.addEventListener('load', () => { el.classList.add('ready'); this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
     document.body.appendChild(el);
+    setTimeout(() => el.classList.add('ready'), 4000); // (shown anyway if the page never reports being loaded)
     this.pageSrc();
   }
   pageSrc() {
@@ -5713,7 +6419,7 @@ class VideoDock {
     // It animates away only when it is going to stay away (a video of its own page's slot on screen would dock straight back): into the Popout button when
     // that is on screen, otherwise down below the app. main.js runs the move; the page adds the pulse on the button or the notice.
     const stays = this.standalone || !this.measure(0.04);
-    const target = stays && !document.hidden ? minimiseTarget() : null;
+    const target = stays && !document.hidden ? minimiseTarget(this) : null;
     const still = document.body.classList.contains('no-motion'); // Reduce motion: no glide, the player just goes
     this.hide(target && !still ? { minimise: target } : undefined);
     if (target) afterMinimise(target, still);
@@ -5745,12 +6451,15 @@ class VideoDock {
   }
 
   // where the video goes over its page's slot (with how much of it is out of view), or null when too little of the slot is showing
-  measure(minVis) {
+  // dx / dy move the video from where it is now to where it is expected to be when the window gets there (see predict()). The parts that clip it
+  // (the scrolling area, the sticky title) stay where they are, so the crop is worked out for that same moment as the position.
+  measure(minVis, dx = 0, dy = 0) {
     const slot = this.slot;
     if (!(slot && slot.isConnected)) return null;
     const tab = slot.closest('.tab');
-    const r = slot.getBoundingClientRect();
-    if (!((!tab || tab.classList.contains('active')) && r.width > 40 && r.height > 20)) return null;
+    const r0 = slot.getBoundingClientRect();
+    if (!((!tab || tab.classList.contains('active')) && r0.width > 40 && r0.height > 20)) return null;
+    const r = dx || dy ? { left: r0.left + dx, top: r0.top + dy, right: r0.right + dx, bottom: r0.bottom + dy, width: r0.width, height: r0.height } : r0;
     let top = r.top, left = r.left, right = r.right, bottom = r.bottom;
     for (const p of this.clipParents) {
       const pr = p.getBoundingClientRect();
@@ -5762,6 +6471,22 @@ class VideoDock {
     const vis = (Math.max(0, bottom - top) * Math.max(0, right - left)) / (r.width * r.height);
     if (vis < minVis) return null;
     return { left: r.left, top: r.top, width: r.width, height: r.height, clip: { top: Math.max(0, top - r.top), right: Math.max(0, r.right - right), bottom: Math.max(0, r.bottom - bottom), left: Math.max(0, left - r.left) } };
+  }
+  // The player is a window of its own: where the page is measured, the window is moved a moment later (the message, the system moving it), so while the page
+  // scrolls the video trailed behind it. So the position sent is where the video is going to be, from how fast it is moving now: about two frames ahead.
+  // Standing still (or changing direction) sends the plain position at once, so nothing overshoots.
+  predict(raw) {
+    const now = performance.now(), last = this.lastMeas;
+    this.lastMeas = { left: raw.left, top: raw.top, t: now };
+    if (!last) return raw;
+    const dt = Math.max(8, now - last.t);
+    if (dt > 100) return raw;
+    const mx = raw.left - last.left, my = raw.top - last.top;
+    if (Math.abs(mx) < 0.5 && Math.abs(my) < 0.5) return raw;
+    const LEAD_MS = 34, MAX = 90;
+    const dx = Math.max(-MAX, Math.min(MAX, mx / dt * LEAD_MS)), dy = Math.max(-MAX, Math.min(MAX, my / dt * LEAD_MS));
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1) return raw;
+    return this.measure(0.04, Math.round(dx), Math.round(dy)) || raw;
   }
   // Is something of the page above the video? (A native window can't be under it, so the window steps aside while that is so; for the pack
   // window it only dims, so a video that plays behind it carries on where it is.)
@@ -5798,14 +6523,16 @@ class VideoDock {
     const pageActive = slotInDom && (!tab || tab.classList.contains('active'));
     if (this.mode === 'corner') { this.layoutCorner(leave); return; }
 
-    const target = this.measure(0.04);
+    let target = this.measure(0.04);
     if (target) { // on its page
       this.leaveSince = 0; this.paused = false; this.parked = false;
       if (this.host === 'page') { this.mode = 'docked'; setSlotState(slot, 'live'); this.pagePlace(target); return; }
+      const onScreen = target; // (what is above the video is checked where it is now, not where it is going)
+      target = this.predict(target); // (the window lags the page a little: it is sent where the video is about to be)
       // While the page scrolls the video is moving; checking what is above it (several hit-tests) every other frame would slow the position
       // updates down, so it is checked less often then (and as before when the video stands still). The video stays visible and follows the page.
       const lr = this.lastRect, moving = !!lr && (Math.abs(lr.left - target.left) > 0.5 || Math.abs(lr.top - target.top) > 0.5);
-      if (this.mode !== 'docked' || this.frameNo % (moving ? 6 : 2) === 0) this.updateCover(target);
+      if (this.mode !== 'docked' || this.frameNo % (moving ? 6 : 2) === 0) this.updateCover(onScreen);
       this.mode = 'docked';
       setSlotState(slot, 'live');
       const c = target.clip;
@@ -5920,6 +6647,15 @@ function miniPlay({ vid = null, medal = null, twitch = null, title = '', time = 
   return d;
 }
 
+// Another video in the same corner player (the video queue's next one), without closing and opening the window.
+function miniReload(d, { vid, title = '' }) {
+  d.vid = vid; d.title = title; d.error = 0; d.playing = false; d.stateKnown = false; d.assumePlaying = true; d.paused = false; d.time = 0; d.timeAt = Date.now();
+  window.aredl.playerLoad({
+    id: d.id, vid, time: 0, autoplay: true, title, standalone: true, canReturn: false,
+    rootCss: document.documentElement.style.cssText, bodyCss: document.body.style.cssText, bodyClass: [...document.body.classList].filter(c => c !== 'nav-editing').join(' '),
+  }).catch(() => {});
+}
+
 // Back on a tab whose video slot lost its player (it was idle and got closed, or another video took over):
 // give it a fresh, paused YouTube player again instead of leaving a bare thumbnail.
 function redockIdleSlots() {
@@ -5939,9 +6675,9 @@ function playVideo(url, ctx = {}) {
   if (!zone) return;
   const vid = url ? youtubeThumbId(url) : null;
   // a level with no (embeddable) video leaves whatever is playing alone - it carries on in the corner
-  if (!url) { zone.innerHTML = ''; if (currentDock) { currentDock.park(); currentDock = null; } return; }
+  if (!url) { morphPanel(() => { zone.innerHTML = ''; }); if (currentDock) { currentDock.park(); currentDock = null; } return; }
   if (!vid) {
-    zone.innerHTML = `<a class="video-fallback" href="${escapeHtml(url)}" target="_blank" rel="noopener">▶ Watch on YouTube ↗</a>`;
+    morphPanel(() => { zone.innerHTML = `<a class="video-fallback" href="${escapeHtml(url)}" target="_blank" rel="noopener">▶ Watch on YouTube ↗</a>`; });
     if (currentDock) { currentDock.park(); currentDock = null; }
     return;
   }
@@ -5974,6 +6710,23 @@ function renderLevelDetail(data) {
   return `${rawDetails(`Full API response for this level`, data)}`;
 }
 
+// The rows of the credits (Publisher, Verifier(s), Creator(s)): [label, html]. Each row is keyed by what it is, whether the label is singular or plural.
+function creditsHtml(rows) {
+  if (!rows.length) return '';
+  return `<div class="credits-list">${rows.map(([k, v]) => {
+    const kind = String(k).toLowerCase().replace(/s$/, '');
+    return `<div class="credit-row" data-fx="move" data-fx-key="credit:${kind}"><span class="credit-label" data-fx="text" data-fx-key="credit:${kind}:label">${escapeHtml(k)}</span><span class="credit-value" data-fx="text" data-fx-key="credit:${kind}:value">${v}</span></div>`;
+  }).join('')}</div>`;
+}
+// A zone that is empty while its content loads keeps the height the last one had, so what is below it does not move twice. The next write into it lets go.
+function holdZone(zone, px) {
+  if (!zone || !(px > 0)) return;
+  zone.style.minHeight = `${Math.round(px)}px`;
+  clearTimeout(zone._holdTimer);
+  zone._holdTimer = setTimeout(() => { if (zone.isConnected && zone.style.minHeight) morphPanel(() => { zone.style.minHeight = ''; }, { ghosts: false }); }, 4000);
+}
+const releaseZone = (zone) => { if (zone && zone.style.minHeight) { clearTimeout(zone._holdTimer); zone.style.minHeight = ''; } };
+
 // Publisher, Verifier(s), then Creator(s) - names are links to that player's profile.
 function renderPanelCredits(data) {
   const creditsZone = document.getElementById('panelCreditsZone');
@@ -5992,31 +6745,24 @@ function renderPanelCredits(data) {
   const named = Array.isArray(data.creators) ? data.creators.map(personName).filter(Boolean) : []; // names the level record itself carries
   if (creators.length) rows.push([creators.length > 1 ? 'Creators' : 'Creator', creators.map(c => creatorLinkHtml(c)).join(', ')]);
   else if (named.length) rows.push([named.length > 1 ? 'Creators' : 'Creator', escapeHtml(named.join(', '))]);
-  creditsZone.innerHTML = rows.length
-    ? `<div class="credits-list">${rows.map(([k, v]) => `<div class="credit-row"><span class="credit-label">${escapeHtml(k)}</span><span class="credit-value">${v}</span></div>`).join('')}</div>`
-    : '';
+  morphPanel(() => { releaseZone(creditsZone); creditsZone.innerHTML = creditsHtml(rows); });
 }
 
 async function loadLevelDetail(level) {
   const cached = detailCache.get(level.level_id);
   if (cached) {
     rememberPublisher(cached);
-    const raw = renderLevelDetail(cached);
-    const rawZone = document.getElementById('panelHistoryZone');
-    if (rawZone) rawZone.insertAdjacentHTML('beforebegin', raw);
+    insertLevelDetails(renderLevelDetail(cached));
     return;
   }
 
   const videoZone = document.getElementById('panelVideoZone');
-  if (videoZone) videoZone.innerHTML = '<div class="spinner" style="margin:14px auto 4px;"></div>';
+  if (videoZone) videoZone.innerHTML = videoSkeletonHtml();
   try {
-    const data = await window.aredl.getLevelDetail(level.level_id, modeOfLevel(level));
-    detailCache.set(level.level_id, data);
+    const data = await fetchLevelDetailData(level);
     rememberPublisher(data);
     if (state.selectedId === level.id && state.multi.size < 2) {
-      const raw = renderLevelDetail(data);
-      const rawZone = document.getElementById('panelHistoryZone');
-      if (rawZone) rawZone.insertAdjacentHTML('beforebegin', raw);
+      insertLevelDetails(renderLevelDetail(data));
     }
   } catch (err) {
     if (state.selectedId === level.id && state.multi.size < 2) {
@@ -6062,11 +6808,35 @@ $('#statusFilter').addEventListener('change', applyFilters);
 $('#sortBy').addEventListener('change', applyFilters);
 $('#completedOnly').addEventListener('change', applyFilters);
 // Reloads the list and whatever is selected. (The Refresh button opens a popup with this as one of its two choices; see features.js.)
+// The level (or levels) that are selected now: the Demon List's selection or the level range.
+function selectedLevelsNow() {
+  const list = state.multi.size >= 2 ? [...state.multi].map(id => state.levels.find(l => String(l.id) === String(id))) : [state.levels.find(l => String(l.id) === String(state.selectedId))];
+  return list.filter(Boolean);
+}
+// Forgets what is kept about these levels (saved on this computer by the main process, and in memory here), so the next look asks again.
+async function forgetLevelsData(levels) {
+  const ids = [];
+  for (const l of levels) {
+    ids.push(l.level_id, l.id);
+    detailCache.delete(l.level_id); creatorsCache.delete(l.level_id); creatorsDone.delete(l.level_id); historyCache.delete(historyKey(l));
+    multiRecordsCache.delete(l.level_id); multiHistoryCache.delete(l.level_id);
+    gdInfoCache.delete(l.level_id); gdInfoCache.delete(String(l.level_id)); gdInfoCache.delete(Number(l.level_id));
+  }
+  try { await window.aredl.levelCacheForget(ids.filter(x => x != null).map(String)); } catch { /* it is only saved data */ }
+}
+// Reload (in the Refresh window): the selected level(s) ask for all their data again and are shown again.
+async function reloadLevelsData(levels) {
+  await forgetLevelsData(levels);
+  if (state.multi.size >= 2) { renderMultiSelection(); refreshGdZones(); return; }
+  if (levels[0]) selectLevel(levels[0], { force: true });
+}
 async function refreshLevelData() {
+  gdInfoCache.clear(); try { window.aredl.forgetGdLevels(); } catch { /* the main process keeps its answers a little longer */ }
+  await forgetLevelsData(selectedLevelsNow()); // what is saved about the selected level is asked for again too
   const selectedId = state.selectedId;
   const wasMulti = state.multi.size >= 2;
   await loadLevels();
-  if (wasMulti) { renderMultiSelection(); return; }
+  if (wasMulti) { renderMultiSelection(); refreshGdZones(); return; }
   if (selectedId != null) {
     const level = state.levels.find(l => String(l.id) === String(selectedId));
     if (level) selectLevel(level, { force: true });
@@ -6162,11 +6932,20 @@ function recordVideo(r) {
   return null;
 }
 // The play button of a record (and of a completion on a profile): a menu with the two ways to watch it. `v` is { kind, url } (recordVideo).
+function miniPlayArgs(v) { // what the miniplayer needs for a video of a known site, or null
+  if (v.kind === 'youtube') { const vid = youtubeThumbId(v.url); return vid ? { vid } : null; }
+  if (v.kind === 'medal') { const medal = medalParts(v.url); return medal ? { medal } : null; }
+  const twitch = twitchParts(v.url); return twitch ? { twitch } : null;
+}
+// Plays a video in the miniplayer; one the miniplayer cannot play (an unknown site) opens in the browser instead.
+function playInMiniplayer(v, title) {
+  const play = miniPlayArgs(v);
+  if (!play) { window.open(v.url, '_blank', 'noopener,noreferrer'); return; }
+  const nav = currentNavSnapshot();
+  miniPlay({ ...play, title, returnTo: () => restoreNav(nav) });
+}
 function videoMenu(btn, v, title) {
-  let play = null;
-  if (v.kind === 'youtube') { const vid = youtubeThumbId(v.url); if (vid) play = { vid }; }
-  else if (v.kind === 'medal') { const medal = medalParts(v.url); if (medal) play = { medal }; }
-  else { const twitch = twitchParts(v.url); if (twitch) play = { twitch }; }
+  const play = miniPlayArgs(v);
   const rc = btn.getBoundingClientRect();
   showContextMenu(rc.left, rc.bottom + 4, [
     { label: 'Open in browser', onClick: () => window.open(v.url, '_blank', 'noopener,noreferrer') },
@@ -6283,13 +7062,17 @@ function applyRecordsFilter({ keepPage = false } = {}) {
   renderRecordsPage();
 }
 
+let recListRelease = null;
 function renderRecordsPage() {
   const totalPages = Math.max(1, Math.ceil(recordsFiltered.length / RECORDS_PER_PAGE));
   recordsPage = Math.min(recordsPage, totalPages);
   const start = (recordsPage - 1) * RECORDS_PER_PAGE;
   const pageItems = recordsFiltered.slice(start, start + RECORDS_PER_PAGE);
+  // while the records load, the list keeps the height of the rows it had (it used to fall to the size of the spinner and jump back)
+  const recList = $('#recordsList'), recLoading = !pageItems.length && !!(recState && recState.loading);
+  if (recLoading && !recListRelease && recList.offsetHeight > 120) recListRelease = holdHeight(recList);
 
-  $('#recordsList').innerHTML = pageItems.length
+  recList.innerHTML = pageItems.length
     ? pageItems.map((r, i) => {
         const countryRaw = recordCountry(r);
         const flagDisplay = countryFlagHtml(countryRaw, 18);
@@ -6309,6 +7092,8 @@ function renderRecordsPage() {
     : (recState && recState.loading
         ? '<div class="spinner" style="margin:20px auto;"></div>'
         : '<div class="dim" style="padding:14px;text-align:center;">No records found.</div>');
+
+  if (!recLoading && recListRelease) { recListRelease(); recListRelease = null; }
 
   $('#recordsPager').innerHTML = totalPages > 1
     ? `<button ${recordsPage <= 1 ? 'disabled' : ''} data-page="prev">Previous</button>
@@ -6442,6 +7227,7 @@ let changelogHasMore = true;
 
 async function loadChangelog(reset) {
   const el = $('#changelogState');
+  holdUntilLoaded(el);
   if (reset) {
     changelogPage = 1;
     changelogEntries = [];
@@ -6656,19 +7442,24 @@ function renderHistoryTable() {
 async function loadLevelHistory(level) {
   const zone = document.getElementById('panelHistoryZone');
   if (!zone) return;
-  zone.innerHTML = `<div class="section-label">Position History</div><div class="spinner" style="margin:10px auto;"></div>`;
+  const spinnerHtml = `<div class="section-label">Position History</div><div class="spinner" style="margin:10px auto;"></div>`;
+  // (a quick answer replaces nothing but the old history; the spinner only shows when the answer takes a moment, or at once when it was asked for with a button)
+  let spin = 0;
+  if (state.multi.size >= 2) setPanelHtml(zone, spinnerHtml);
+  else { if (zone.innerHTML) setPanelHtml(zone, ''); spin = setTimeout(() => { if (zone.isConnected && !zone.firstElementChild) setPanelHtml(zone, spinnerHtml); }, 250); }
+  const put = (html) => { clearTimeout(spin); setPanelHtml(zone, html); };
   try {
     const cachedHistory = state.multi.size >= 2 ? multiHistoryCache.get(level.level_id) : null;
-    const data = cachedHistory || await window.aredl.getLevelHistory(level.level_id, modeOfLevel(level));
-    if (state.selectedId !== level.id) return; // selection changed while this was in flight
+    const data = cachedHistory || (state.multi.size < 2 && historyCache.get(historyKey(level))) || await fetchLevelHistory(level);
+    if (state.selectedId !== level.id) { clearTimeout(spin); return; } // selection changed while this was in flight
     if (!cachedHistory && state.multi.size >= 2) multiHistoryCache.set(level.level_id, data);
     const list = Array.isArray(data) ? data : (data.data || data.history || data.items || []);
     if (!list.length) {
-      zone.innerHTML = `<div class="section-label">Position History</div><div class="dim">No history recorded.</div>`;
+      put(`<div class="section-label">Position History</div><div class="dim">No history recorded.</div>`);
       return;
     }
     historyRaw = list;
-    zone.innerHTML = `
+    put(`
       <div class="section-label">Position History</div>
       <div class="history-controls">
         <label><input type="checkbox" id="historyGroup"> Group similar entries</label>
@@ -6678,14 +7469,13 @@ async function loadLevelHistory(level) {
         <thead><tr><th>Position</th><th>Change</th><th>Cause</th><th>Date</th></tr></thead>
         <tbody id="historyTableBody"></tbody>
       </table>
-      <div id="historyRawZone" style="margin-top:8px;"></div>`;
+      <div id="historyRawZone" style="margin-top:8px;"></div>`);
     $('#historyGroup').addEventListener('change', renderHistoryTable);
     $('#historyHideOther').addEventListener('change', renderHistoryTable);
     renderHistoryTable();
   } catch (err) {
-    if (state.selectedId === level.id) {
-      zone.innerHTML = `<div class="section-label">Position History</div><div class="dim">Couldn't load history (${escapeHtml(errMsg(err))}).</div>`;
-    }
+    if (state.selectedId === level.id) put(`<div class="section-label">Position History</div><div class="dim">Couldn't load history (${escapeHtml(errMsg(err))}).</div>`);
+    else clearTimeout(spin);
   }
 }
 
@@ -6806,6 +7596,7 @@ function renderProfile(data, { isMe }) {
   const packs = Array.isArray(data.packs) ? data.packs : [];
   state.profilePacks = packs;
   const createdLevels = levelsOf(pm).filter(l => String(l.publisher_id) === String(data.id));
+  state.profileInfo = { data, isMe, mode: pm, completed: completedLevels, created: createdLevels, packs }; // for the profile card and Compare with me
   const hardestLevel = completedLevels[0] || null;
   const levelPoints = isMe ? completedLevels.reduce((sum, l) => sum + (l.points || 0), 0) : null;
 
@@ -6827,6 +7618,7 @@ function renderProfile(data, { isMe }) {
           ${avatar ? `<img class="profile-avatar" src="${avatar}" alt="">` : `<div class="profile-avatar-fallback">${escapeHtml(initials)}</div>`}
           <div class="profile-name">${flag}<span>${escapeHtml(displayName)}</span></div>
           <div class="profile-clan">CLAN: ${escapeHtml(clanLabel.toUpperCase())}</div>
+          <div class="profile-actions"><button type="button" class="btn btn-ghost small-btn" data-profile-card>Export card</button>${!isMe && state.signedIn ? '<button type="button" class="btn btn-ghost small-btn" data-profile-compare>Compare with me</button>' : ''}</div>
           <p class="profile-bio">${data.description ? escapeHtml(data.description) : "This user hasn't provided a description yet."}</p>
           <div class="profile-point-trio">
             <div class="stat"><div class="stat-label">Level Points</div><div class="stat-value">${levelPoints != null ? formatPoints(levelPoints) : '—'}</div></div>
@@ -6916,7 +7708,6 @@ function renderProfileTab(which) {
   observeBannerBackgrounds(shown);
 }
 
-const PLAY_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.6v10.8a.8.8 0 0 0 1.2.7l8.6-5.4a.8.8 0 0 0 0-1.4L8.2 3.9A.8.8 0 0 0 7 4.6Z" fill="currentColor"/></svg>';
 const YT_PLAY_ICON = '<svg viewBox="0 0 68 48" aria-hidden="true"><path fill="#fff" fill-rule="evenodd" d="M66.5 7.7a8.5 8.5 0 0 0-6-6C55.3.3 34 .3 34 .3S12.7.3 7.5 1.7a8.5 8.5 0 0 0-6 6C0 13 0 24 0 24s0 11 1.5 16.3a8.5 8.5 0 0 0 6 6C12.7 47.7 34 47.7 34 47.7s21.3 0 26.5-1.4a8.5 8.5 0 0 0 6-6C68 35 68 24 68 24s0-11-1.5-16.3zM45 24 27 14v20z"/></svg>';
 const OPEN_ICON = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7.5 4.5 13 10l-5.5 5.5"/></svg>';
 function completedBannerHtml(l, kind = 'completed') {
@@ -6988,6 +7779,19 @@ async function jumpToSubmission(levelId) {
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
+// the Personal list's video button: the miniplayer (Ctrl / Cmd / middle click: the browser)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pl-video]');
+  if (!b) return;
+  const url = b.dataset.plVideo;
+  const v = recordVideo({ video_url: url });
+  if (e.ctrlKey || e.metaKey || !v) { window.open(url, '_blank', 'noopener,noreferrer'); return; }
+  playInMiniplayer(v, b.dataset.plTitle || 'Video');
+});
+document.addEventListener('auxclick', (e) => {
+  const b = e.target.closest('[data-pl-video]');
+  if (b && e.button === 1) window.open(b.dataset.plVideo, '_blank', 'noopener,noreferrer');
+});
 document.addEventListener('click', (e) => {
   const vb = e.target.closest('[data-profile-video]');
   if (!vb) return;
@@ -7027,17 +7831,6 @@ async function attachCompletedBannerBg(level) {
   } catch { /* leave it with the plain background */ }
 }
 
-async function attachProfileBackground(level) {
-  try {
-    const css = await bannerPicCss(level.level_id, async () => vidOfDetail(await fetchDetailCached(level.level_id, modeOfLevel(level))), 'full');
-    if (!css) return;
-    const page = document.getElementById('profilePage');
-    if (page) {
-      page.classList.add('has-bg');
-      page.style.setProperty('--bg-thumb', css);
-    }
-  } catch { /* leave it with the plain background */ }
-}
 function refreshProfileBanners() { // the profile's banners after the picture source changed
   document.querySelectorAll('#profileTabContent .completed-banner').forEach(el => { const l = anyLevel(String(el.dataset.jump)); if (l) attachCompletedBannerBg(l); });
 }
@@ -7047,6 +7840,7 @@ async function lookupProfile(id) {
   state.currentProfileId = id;
   pushNavState();
   const el = $('#profileState');
+  holdUntilLoaded(el);
   el.style.display = 'block';
   el.className = 'state';
   el.innerHTML = '<div class="spinner"></div>Loading profile…';
@@ -7090,6 +7884,7 @@ async function lookupCountry(id) {
   state.currentCountryId = id;
   state.currentProfileId = null;
   const el = $('#profileState');
+  holdUntilLoaded(el);
   el.style.display = 'block';
   el.className = 'state';
   el.innerHTML = '<div class="spinner"></div>Loading country…';
@@ -7169,6 +7964,7 @@ $('#myProfileBtn').addEventListener('click', async () => {
   state.currentProfileId = '__me__';
   pushNavState();
   const el = $('#profileState');
+  holdUntilLoaded(el);
   el.style.display = 'block';
   el.className = 'state';
   el.innerHTML = '<div class="spinner"></div>Loading your profile…';
@@ -7323,6 +8119,7 @@ async function prefetchNotifications() {
 }
 async function loadNotifications() {
   const el = $('#notifState');
+  holdUntilLoaded(el);
   el.style.display = 'block';
   el.className = 'state';
   el.innerHTML = '<div class="spinner"></div>Loading…';
@@ -7448,6 +8245,7 @@ async function loadSubmissions() {
     el.textContent = 'Sign in from Settings to see your submissions.';
     return;
   }
+  holdUntilLoaded(el);
   el.style.display = 'block';
   el.className = 'state';
   el.innerHTML = '<div class="spinner"></div>Loading…';
@@ -7960,3 +8758,33 @@ function applyTitlebarToggles() {
 })();
 
 loadFavourites();
+
+// ---- Bulk actions on the selected levels (the level range panel) ----
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-multi-act]');
+  if (!b || multiOrder.length < 2) return;
+  const levels = multiOrder.filter(l => l.level_id != null);
+  const act = b.dataset.multiAct;
+  if (act === 'queue') { fx.queueAdd(levels); return; }
+  if (act === 'list') { const r = b.getBoundingClientRect(); fx.bulkAddToList(levels, r.left, r.bottom + 6); return; }
+  if (act === 'fav') {
+    const missing = levels.filter(l => !isFavourite(l.level_id));
+    if (!missing.length) { showToast('All of them are already favourites'); return; }
+    state.favourites = [...state.favourites, ...missing.map(l => ({ level_id: l.level_id, name: l.name, label: 'favourited', mode: modeOfLevel(l) }))];
+    missing.forEach(l => document.querySelectorAll(`.list-row[data-level-id="${CSS.escape(String(l.level_id))}"]`).forEach(r => setRowFlag(r, 'favourite', true)));
+    renderFavourites();
+    showToast(`Added ${missing.length} to favourites`);
+    try { await window.aredl.setFavourites(state.favourites); } catch (err) { showToast(`Couldn't save favourites: ${errMsg(err)}`); }
+    return;
+  }
+  if (act === 'follow') {
+    await loadFollowStores();
+    const missing = levels.filter(l => !isFollowing(l.level_id));
+    if (!missing.length) { showToast('You already follow all of them'); return; }
+    if (missing.length > 10 && !(await fx.confirm({ title: `Follow ${missing.length} levels?`, body: 'Each level is checked for its latest change first, so this takes a moment.', confirmLabel: 'Follow all' }))) return;
+    b.disabled = true;
+    for (const l of missing) await toggleFollow(l); // one after another, so the requests stay gentle
+    b.disabled = false;
+    showToast(`Following ${missing.length} more level${missing.length === 1 ? '' : 's'}`);
+  }
+});

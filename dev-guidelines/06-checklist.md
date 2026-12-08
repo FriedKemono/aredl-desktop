@@ -8,6 +8,10 @@
 - [ ] New setting: wired on start and on change; portable ones are in `SPEC`; local ones are not.
 - [ ] New list the person keeps: store + transfer section + sync part.
 - [ ] New place the app can send you to: a command-palette entry (short name, hint saying what it does); tour updated if it is a main feature.
+- [ ] Anything new on a level page (single level and range) has `data-fx` / `data-fx-key`, and every write to it goes through `morphPanel()` / `setPanelHtml()`.
+- [ ] Colours use the tokens and `rgba(var(--ov),…)`, not white; check the Light theme as well as a dark one.
+- [ ] A button that sits beside a level’s name is in `LEVEL_TOOLS`, has an icon no other button uses, and a row at the right end of its container has `end: true`.
+- [ ] Something new the person can click or open (a button, a setting, a window): its changelog item has a spotlight id (4th value) and the spotlight exists in `tour.js` (`SPOTLIGHTS`).
 - [ ] Text is neutral, sentence case, `’` apostrophes.
 - [ ] `version` bumped in `package.json` and a changelog entry added (items have titles, date DD-MM-YYYY) when pushing.
 - [ ] `node --check` on every changed `.js` file.

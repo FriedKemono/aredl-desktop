@@ -17,19 +17,30 @@ renderer/
   app.js             the app: state, tabs, list, level panel, profile, records, settings wiring
   features.js        extras: modals (fx.openModal), command palette, pick a level, filters, lists, sync UI, refresh popup
   packs.js           Packs tab, pack view, packs of a level
+  card.js            the cards (level, profile, list, recap): canvas drawing and their window
+  compare.js         Compare with me (a profile against your own completions)
+  queue.js           the video queue (plays in the corner player)
+  extras.js          desktop notification settings and click handling, Display problems settings, the update notice
+  panel-fx.js        the level panel transition engine (window.PanelFx): measures the panel, runs a change, animates it (see 03-patterns.md)
+  pure.js            pure functions with no page or Electron needed (also loaded by the tests): rate peaks, notification grouping, release-note parsing, …
   tour.js            the guided tour
   whatsnew.js        the "What's new" window
   releases.js        changelog (APP_RELEASES)
   mini.html/.js      the corner player window (always a window of its own)
+  palette.html/.js   the command palette window used by the global key (not on a Mac)
+palette-preload.js   the bridge for the palette window
+tests/               `npm test` (node --test): pure.js, settings-transfer.js, the notification queue, rate limits, the changelog, the card layouts
 scripts/             dist.js, ship.js, publish-release.js, release-notes.js, adhoc-sign.js
 ```
 
-Renderer scripts are plain scripts (not modules) loaded in this order: `countries.js, releases.js, app.js, features.js, packs.js, tour.js, whatsnew.js`. Top-level `const`/`let`/`function` in one are visible to the later ones. Code that runs at load time may only use things defined earlier.
+Renderer scripts are plain scripts (not modules) loaded in this order: `countries.js, releases.js, pure.js, panel-fx.js, app.js, features.js, packs.js, extras.js, card.js, compare.js, queue.js, tour.js, whatsnew.js`. Top-level `const`/`let`/`function` in one are visible to the later ones. Code that runs at load time may only use things defined earlier.
 
 ## Two processes
 
 - **Main** owns anything that touches the disk, the network (except images), the OS, windows and secrets.
 - **Renderer** owns the UI. It never reads files or calls APIs itself. It calls `window.aredl.something()`.
+
+Player windows: `pPrewarm()` in `main.js` keeps one spare, hidden player window ready (only while the corner player is chosen); `pCreate(id)` takes it, so a video does not wait for a window. `warmVideo()` (called when a level is opened) also opens the YouTube connection and writes it to the request log.
 
 Adding a call: handler in `main.js` (`ipcMain.handle('area:name', …)`), a wrapper in `preload.js`, use it in the renderer. Validate every argument in the handler (type, range, length). Events from main to the page use `webContents.send` and `ipcRenderer.on` wrappers in `preload.js`.
 

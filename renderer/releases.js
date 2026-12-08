@@ -3,10 +3,114 @@
 // For every update: add an entry here AND raise "version" in package.json. (`npm run ship` refuses to
 // release a version that has no entry.) This one list feeds the in-app "What's new" window, the notes
 // on each GitHub release, and the "update ready" prompt.
-// Each item is [type, text] where type is 'new', 'improved' or 'fixed'.
+// Each item is [type, text, title, spot]: type is 'new', 'improved' or 'fixed'; title and spot are optional.
+// `spot` makes the What's new window offer "Show me" for the item: it is the id of a place in SPOTLIGHTS (tour.js).
 // A 'fixed' item is only written for a fix to something from an earlier version. A bug in something that is new in the same version is fixed without an entry.
 // ---------------------------------------------------------------------------
 const APP_RELEASES = [
+  {
+    version: '1.2.9',
+    date: '05-12-2026',
+    title: 'Status bar',
+    items: [
+      ['new', 'Settings › Extended level info adds the level’s creator, stars, the level it was copied from, when it was uploaded and last updated, and its editor time to the GD level details card, in the level panel and the level range. It comes from the same game server request as the card, so nothing more is asked, and the setting is included in export, import and sync.', 'Extended level info', 'gd-extended'],
+      ['improved', 'The GD level details card also shows a level’s coins (and whether they are verified) and the game version it was saved in.', 'Coins and game version'],
+      ['improved', 'A level the list has no song for takes its song from the game server’s level data, and shows it in the Song box of the level info (while GD level details are on).', 'Song from the game server'],
+      ['new', 'A status bar pops up from the bottom of the window while something runs in the background: the level data download and the song name lookup (with progress and time left, and a stop button), a Google Drive sync, and a minimised video, playing or paused. Everything running shows side by side. A video that is minimised while nothing else is showing glides into the bar and turns into its chip. Settings › Appearance › Status bar switches it off.', 'Status bar', 'status-bar'],
+      ['improved', 'Changing the level you are viewing now fades and glides the level panel into place, with the new layout worked out before anything moves. Descriptions, level info, GD level details, publisher, verifier and creator names, and the position history fade between their old and new text. Level info text that stays the same but changes size scales, and its dividers slide sideways to their new places. Tags that both levels have move to their new places, while the others change their text and size in the box they were in. A level range steps between levels the same way.', 'Level panel transitions'],
+      ['improved', 'Popping the player out to the corner and back in no longer glides across the screen. It disappears at once, its size and place change while it is out of sight, and it fades back in, which removes the glitches the glide had. Minimising a video into the status bar still glides.', 'Pop out and pop in'],
+      ['improved', 'Which level buttons are shown or hidden, and whether the row is unfolded, are now saved and synced with the Demonlist settings in the Google Drive save (they were part of the general settings).', 'Level buttons in the Drive save', 'level-buttons'],
+    ],
+  },
+  {
+    version: '1.2.8',
+    date: '05-12-2026',
+    title: 'Smoother video and lower memory use',
+    items: [
+      ['improved', 'The video over a level’s picture follows the page more closely while it scrolls. It is placed where it is about to be, and the part that is cut off is worked out for that same place, so it moves and is cropped together. The window’s position is also asked of the system less often.', 'Video while scrolling'],
+      ['improved', 'Opening a level no longer shows a black box where the video goes. The level’s picture stays in view until the player has something to show, and the player then fades in over it.', 'Video appearing'],
+      ['improved', 'The app keeps less in memory. Details, creators, records, game server answers and similar lookups keep only the newest ones, and saved level data that is long past its expiry is removed when it is loaded.', 'Lower memory use'],
+      ['improved', 'Looking up levels by id is quicker where many levels are shown (favourites, profiles, records). Settings are read from the disk once instead of on every use. The saved level data is written less often during a bulk download, and song names are saved in the background.', 'Faster lookups and saving'],
+      ['improved', 'The drifting backdrop and the shader backdrop stand still while another app is in front, which lowers the graphics and processor use.', 'Backdrop while in the background'],
+      ['fixed', 'Requests to the AREDL API, the game server, song pages and notifications now stop after a time limit instead of waiting indefinitely when a connection stalls.', 'Stalled requests'],
+      ['fixed', 'Closing the app while a background check was finishing could produce an error.', 'Closing during a check'],
+    ],
+  },
+  {
+    version: '1.2.7',
+    date: '04-12-2026',
+    title: 'Saved level data',
+    items: [
+      ['new', 'Level data (details, creators, history, packs, custom copies, records and game server details) is saved on this computer after it is loaded, so a level opens at once the next time. Settings › Data loading sets how long it is kept.', 'Saved level data'],
+      ['new', 'Settings › Data loading can download the chosen data for every level, now or automatically in the background. While it runs, the status line shows how many levels are done and the estimated time left. Every request is still listed in the request log.', 'Download all level data', 'level-download'],
+      ['new', 'The Refresh window has a Reload button for the selected level’s data.', 'Reload level data'],
+      ['improved', 'Look up all song names and Forget all song names moved to a Song name lookup card in the new Settings › Data loading section, above Backup, next to the level data downloads. Both cards in the section span the full width of the page. In Level data, Keep level data, Keep it for and Saved level data share one row, and the Download all level data choices run across the card.', 'Song lookup moved'],
+      ['new', 'Each category in Settings folds and unfolds when its heading is clicked. A search shows matching settings inside folded categories.', 'Foldable categories'],
+      ['improved', 'Settings opens, scrolls and responds more smoothly. The request log is built only while Show advanced settings is on, new requests are added to it without redrawing the whole list, level names in it come from an index instead of a search for every line, and the animated backdrop holds still on the Settings page except while a backdrop slider is in use.', 'Smoother Settings'],
+      ['improved', 'Pages no longer collapse while they load. The Demon List, Leaderboard, Profile, Submissions, Notifications and Changelog pages and the Records list keep their height until the new content arrives and then ease to its size. A level’s video area is reserved while the level loads, and the player fades in over the level’s picture instead of appearing at once. The corner player fades in too when it pops out and when it returns to the page. With Reduce animations on, or in Lite mode, these appear at once.', 'Smoother page loading'],
+      ['improved', 'The four timing options under Sync between computers (save, check, link and timers) share one row instead of being stacked.', 'Compact sync timing', 'sync-timing'],
+      ['improved', 'The longer cards in Settings › App preferences are split into labelled groups: Appearance (Colour, Size and shape, Motion and performance), Background (Backdrop, Blur and brightness, Pictures) and Command palette (In the app, From anywhere). The Background options are reordered to match, and a search hides a group’s title when none of its options match.', 'Settings groups', 'settings-groups'],
+      ['fixed', 'The right-click step of the tour opens its example menu and keeps it open while the step is shown.', 'Right-click tour step'],
+      ['improved', 'Videos start sooner. The corner player’s window is prepared in the background, and the connection to YouTube is opened as soon as a level is opened. The connection is listed in the request log.', 'Faster videos'],
+    ],
+  },
+  {
+    version: '1.2.6',
+    date: '04-12-2026',
+    title: 'Card options, estimated difficulty, request log details',
+    items: [
+      ['new', 'Cards have a Picture source option (the level’s own picture or its YouTube thumbnail) and a Picture blur slider, with a live preview.', 'Card backdrop options', 'level-card'],
+      ['new', 'Profile cards can show the player’s country flag next to the name.', 'Country flag', 'profile-card'],
+      ['new', 'Cards have a Theme colour option: the app’s colour, one taken automatically from the picture, the level’s difficulty colour (level cards), a set colour or a custom one. Cards also have Picture darkness, Theme glow and Theme frame options.', 'Card theme colours', 'level-card'],
+      ['improved', 'The song on a level card is a line with a music note and the song’s name instead of a box.', 'Song on level cards', 'level-card'],
+      ['new', 'The card window has a Reload picture button, and a picture that fails to load is asked for once more automatically.', 'Reload picture', 'level-card'],
+      ['improved', 'The options in the card window are grouped into blocks. The position, mode and completed labels at the top of a card share one height and a new style.', 'Card window and labels', 'level-card'],
+      ['new', 'A level with no GDDL tier shows an Estimated Difficulty taken from the next level down that has a tier, in the level info, the level range panel and level cards.', 'Estimated difficulty'],
+      ['improved', 'Game server requests in the request log show what the server sent back, and the GD level details card has a raw response box. YouTube thumbnails and country flags loaded for cards are logged too.', 'Request log details'],
+      ['fixed', 'The level card preview is no longer cut off when the window has many options.', 'Card preview'],
+      ['fixed', 'The video player over a level’s video keeps the right size when the interface size is changed.', 'Video player size'],
+      ['fixed', 'The window buttons stay in the middle of the title bar at any interface size.', 'Title bar buttons'],
+      ['fixed', 'The Refresh window, the big change question and the Personal list level results close when clicking outside them.', 'Close on outside click'],
+    ],
+  },
+  {
+    version: '1.2.5',
+    date: '03-12-2026',
+    title: 'GD level details',
+    items: [
+      ['new', 'Level pages show a GD level details card under the level facts: length, object count, downloads, likes, rate type (Rated, Featured, Epic, Legendary or Mythic, with the rate’s picture and a text outline in the rate’s colour) and the in-game description. The level range panel shows the same card for the level being viewed.', 'GD level details', 'gd-details'],
+      ['new', 'Settings › GD level details switches the card on or off. The details come from the game server, one request for each level that is opened, and nothing is requested while the setting is off. The rate pictures are loaded from gdbrowser.com. Both appear in the request log, and the setting is included in export, import and sync.', 'GD details setting', 'gd-details'],
+    ],
+  },
+  {
+    version: '1.2.4',
+    date: '03-12-2026',
+    title: 'Cards, compare, light theme, video queue',
+    items: [
+      ['new', 'A level can be exported as a picture to copy or save as a PNG, from the button by its name or its right-click menu. The card shows the backdrop, name and position, and options choose the format (wide, square or portrait), the accent colour, and which details appear, including whether the level is completed.', 'Level cards', 'level-card'],
+      ['new', 'Cards can also be made for a player’s profile (Profile tab), for Favourites or a custom list (the list bar) and for a yearly recap (Personal list › Stats). Each has its own options and is copied or saved as a PNG.', 'Profile, list and recap cards', 'profile-card'],
+      ['new', 'On another player’s profile, Compare with me lists the levels they have beaten that you have not, the levels you have beaten that they have not, and the levels both of you have. It needs you to be signed in.', 'Compare with me', 'profile-card'],
+      ['new', 'Settings › Level buttons lists every button that can sit beside a level’s name. Clicking one shows or hides it in the level panel, level ranges and the Favourites and Followed cards.', 'Level buttons', 'level-buttons'],
+      ['improved', 'The Favourites cards show only the copy link, YouTube and add to list buttons.', 'Favourites buttons'],
+      ['improved', 'Where the row of level buttons sits at the right end of a card or caption, the arrow that folds it stays on the right edge when the row is opened.', 'Fold arrow position'],
+      ['new', 'The Appearance settings have an Interface size slider (70–160%). Ctrl or Cmd with + and − changes it too, and 0 sets it back to 100%.', 'Interface size', 'ui-size'],
+      ['new', 'A Light theme is added to the theme picker. Match the system uses it while the computer is in light mode and the chosen theme while it is in dark mode.', 'Light theme', 'theme-system'],
+      ['new', 'With two or more levels selected, the level range panel can favourite all of them, follow all of them, add them all to a list, or add all their videos to the video queue.', 'Bulk actions'],
+      ['new', 'Levels can be added to a video queue from the button by their name, their right-click menu or the Queue button in the video bar. The videos play one after another in the corner player, and Next and Previous on the media keys move through the queue.', 'Video queue', 'video-queue'],
+      ['new', 'After an update, What’s new can point at the new buttons and settings: items with a Show me button highlight the place in the app.', 'Update highlights'],
+      ['improved', 'The Quiet hours setting and its times are removed from Settings › Desktop notifications, the tray menu and the command palette. Desktop notifications are no longer held; notifications that arrive close together are still shown as one.', 'Quiet hours removed'],
+    ],
+  },
+  {
+    version: '1.2.3',
+    date: '02-12-2026',
+    title: 'Recent levels, tray menu, Personal list videos',
+    items: [
+      ['new', 'The command palette lists the levels opened recently when nothing is typed.', 'Recent levels'],
+      ['new', 'The tray icon’s menu (the Dock menu on a Mac) opens the command palette and the level picker, and switches desktop notifications and quiet hours.', 'Tray menu'],
+      ['improved', 'In the Personal list, the video button plays the video in the miniplayer. Ctrl-click or middle-click opens it in the browser, as does a video from a site the miniplayer cannot play.', 'Personal list videos'],
+    ],
+  },
   {
     version: '1.2.2',
     date: '29-11-2026',
@@ -17,7 +121,11 @@ const APP_RELEASES = [
       ['new', 'A downloaded update is shown in the app with its changelog before it is installed.', 'Update notice'],
       ['new', 'While a minimised video keeps playing, a badge at the bottom of the app shows it, with Pause, Show and stop buttons.', 'Minimised video badge'],
       ['new', 'Settings › Display problems can turn hardware acceleration off (the app restarts) and shows an event log. The app also loads its page again if it stops, and draws itself again after sleep or when it comes back.', 'Display problems'],
+      ['new', 'While a video is closed with “keep playing”, the play/pause, next and previous media keys control it. Next and previous move through the results of Find Video. Settings › Videos › Media keys.', 'Media keys'],
+      ['new', 'Quiet hours hold desktop notifications and show them together when they end. Notifications that arrive close together are shown as one. Settings › Desktop notifications.', 'Quiet hours'],
       ['new', 'A Next result button beside Find Video plays the next search result in the same place.', 'Next result'],
+      ['improved', 'A desktop notification about one level opens that level instead of the Notifications tab.', 'Notifications open the level'],
+      ['improved', 'The command palette can switch the idle screen, desktop notifications, quiet hours, media keys, song names, reduced animations and the global key on and off, and change the theme.', 'Palette switches'],
       ['improved', 'A star on a saved search suffix makes it the default for Find Video.', 'Default search suffix'],
       ['improved', 'Reduce motion skips the move of a minimised miniplayer.', 'Minimising with Reduce motion'],
       ['improved', 'The “>” in the request log, the most requests in a minute so far, is kept between sessions. Found limits and these peaks stay on this computer.', 'Rate limit peaks'],

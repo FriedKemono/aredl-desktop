@@ -14,6 +14,7 @@
 // chosen, and lists can be added to what is already here, or replace it.
 // ---------------------------------------------------------------------------
 const zlib = require('zlib');
+const Pure = require('./renderer/pure.js');
 
 const FORMAT = 2;  // 1 = settings only (still readable); 2 = settings + optional lists
 const PREFIX = 'AREDL-SETTINGS:';
@@ -37,6 +38,9 @@ const tabList = (allowMenu) => (v) => {
 };
 
 // key -> { label (shown in reports), check, platforms (omit = everywhere) }
+// the options of a card: cleaned field by field; null means “back to the defaults”
+const cardCheck = (kind) => (v) => (v === null ? null : (v && typeof v === 'object' && !Array.isArray(v) ? Pure.cleanCardOptions(v, kind) : undefined));
+
 const SPEC = {
   // look
   theme:           { label: 'Theme',                   check: oneOf('default', 'amoled', 'midnight', 'ocean', 'forest', 'violet', 'glass', 'adaptive', 'crimson') },
@@ -44,9 +48,12 @@ const SPEC = {
   adaptiveTint:    { label: 'Adaptive tint strength',  check: int(0, 100) },
   adaptiveMethod:  { label: 'Adaptive colour method',  check: oneOf('gamma', 'vivid') },
   radius:          { label: 'Corner roundness',        check: int(4, 28) },
+  uiScale:         { label: 'Interface size',          check: int(70, 160) },
+  themeAuto:       { label: 'Match the system theme',  check: bool },
   density:         { label: 'Density',                 check: oneOf('comfortable', 'compact') },
   reduceMotion:    { label: 'Reduce motion',           check: bool },
   perf:            { label: 'Performance mode',        check: oneOf('standard', 'lite') },
+  showStatusDock:  { label: 'Status bar',              check: bool },
   // backdrop
   bgStyle:         { label: 'Backdrop style',          check: oneOf('image', 'shader') },
   bgShow:          { label: 'Show backdrop',           check: bool },
@@ -72,6 +79,12 @@ const SPEC = {
   dateDp:          { label: 'Date precision',          check: int(0, 2) },
   showRaw:         { label: 'Raw API responses',       check: bool },
   showSongNames:   { label: 'Show song names',         check: bool },
+  gdDetails:       { label: 'GD level details',        check: bool },
+  gdExtended:      { label: 'Extended level info',     check: bool },
+  levelCache:      { label: 'Keep level data',         check: bool },
+  levelCacheDays:  { label: 'Level data lifetime',     check: oneOf(0, 1, 7, 30) },
+  levelDlAuto:     { label: 'Download all level data automatically', check: bool },
+  levelDlKinds:    { label: 'What to download for every level',      check: (v) => boolMap(v) },
   logByPlace:      { label: 'Separate request stats by place', check: bool },
   showAdvanced:    { label: 'Advanced settings shown', check: bool },
   videoSuffixDefault: { label: 'Default video search suffix', check: (v) => (typeof v === 'string' ? v.trim().slice(0, 60) : undefined) },
@@ -79,6 +92,7 @@ const SPEC = {
   globalPaletteKey: { label: 'Global key for the command palette', check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) },
   notifyFollowed:  { label: 'Desktop notifications for followed levels', check: bool },
   notifyNewLevels: { label: 'Desktop notifications for new levels', check: bool },
+  mediaKeys:       { label: 'Media keys control a minimised video', check: bool },
   newLevelsMins:   { label: 'How often to check for new levels', check: (v) => ([15, 30, 60, 120].includes(v) ? v : undefined) },
   videoSuffixSaves:{ label: 'Saved video search suffixes', check: (v) => {
     if (!Array.isArray(v)) return undefined;
@@ -87,6 +101,11 @@ const SPEC = {
     return out.slice(0, 20);
   } },
   toolsExpanded:   { label: 'Level buttons unfolded',  check: bool },
+  hiddenTools:     { label: 'Hidden level buttons',    check: (v) => (Array.isArray(v) ? [...new Set(v.filter(x => Pure.LEVEL_TOOL_IDS.includes(x)))] : undefined) },
+  levelCard:       { label: 'Level card options',      check: cardCheck('level') },
+  profileCard:     { label: 'Profile card options',    check: cardCheck('profile') },
+  listCard:        { label: 'List card options',       check: cardCheck('list') },
+  recapCard:       { label: 'Recap card options',      check: cardCheck('recap') },
   paletteKey:      { label: 'Command palette key',     check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) }, // Mod = Ctrl on Windows, Cmd on a Mac
   // the top bar
   navTop:          { label: 'Tabs in the top bar',     check: bool,                     platforms: TOP_BAR_PLATFORMS, why: 'the top bar is only available on Windows and Mac' },
@@ -126,7 +145,7 @@ const SECTIONS = [
   { id: 'following',     label: 'Followed levels',       noun: ['level', 'levels'],           about: 'the levels you follow, and the update notices they produced' },
   { id: 'personal',      label: 'Personal list',         noun: ['entry', 'entries'],          about: 'your own list of completed levels and runs' },
   { id: 'filters',       label: 'Saved filters',         noun: ['filter', 'filters'],         about: 'your saved Demon List filters' },
-  { id: 'demonlist',     label: 'Demonlist settings',    noun: ['override', 'overrides'],     about: 'which picture (YouTube or AREDL) each level uses as its backdrop' },
+  { id: 'demonlist',     label: 'Demonlist settings',    noun: ['override', 'overrides'],     about: 'which picture (YouTube or AREDL) each level uses as its backdrop, and which buttons show beside a level’s name' },
   { id: 'notifications', label: 'Cleared notifications', noun: ['notification', 'notifications'], about: 'which notifications you have already cleared' },
 ];
 const SECTION_IDS = SECTIONS.map(x => x.id);

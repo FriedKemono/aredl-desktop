@@ -155,21 +155,24 @@
       needsLevels: true,
       noScroll: true,
       before: async () => {
+        if (window.pinContextMenu) pinContextMenu(true); // nothing but the tour closes the demo menu
+        if (q('#ctxMenu') && typeof hideContextMenu === 'function') hideContextMenu(); // (a re-run of the step, after a resize, opens it fresh)
         const row = await waitFor(() => q('#list .list-row'));
         if (!row) return;
-        row.scrollIntoView({ block: 'nearest' });
-        await sleep(200); // let any scrolling settle first (scrolling closes the menu)
+        const box = q('#list').getBoundingClientRect(), rr = row.getBoundingClientRect();
+        if (rr.top < box.top || rr.bottom > box.bottom) { row.scrollIntoView({ block: 'nearest' }); await sleep(300); } // (only when it is not already in view)
         const r = row.getBoundingClientRect();
-        const open = () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: r.left + 70, clientY: r.top + r.height / 2 }));
-        // opens again (up to three times) if it was swallowed or something closed it again straight away (a player window stepping back in can take the focus)
-        for (let i = 0; i < 3; i++) {
-          if (!q('#ctxMenu')) open();
-          await waitFor(() => q('#ctxMenu'), 600);
-          await sleep(350);
-          if (q('#ctxMenu')) break;
+        const x = r.left + Math.min(70, r.width / 2), y = r.top + r.height / 2;
+        const open = () => row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, view: window, clientX: x, clientY: y }));
+        for (let i = 0; i < 3 && !q('#ctxMenu'); i++) { open(); await waitFor(() => q('#ctxMenu'), 500); }
+        // still nothing: open the same menu directly
+        if (!q('#ctxMenu') && typeof showContextMenu === 'function' && typeof levelMenuItems === 'function' && typeof anyLevel === 'function') {
+          const level = anyLevel(row.dataset.levelId);
+          if (level) showContextMenu(x, y, levelMenuItems(level));
         }
+        await sleep(150);
       },
-      after: () => { if (typeof hideContextMenu === 'function') hideContextMenu(); },
+      after: () => { if (window.pinContextMenu) pinContextMenu(false); if (typeof hideContextMenu === 'function') hideContextMenu(); },
       target: '#ctxMenu',
       side: 'right',
       title: 'Right-click for more',
@@ -263,6 +266,121 @@
   let root = null, spot = null, card = null;
   let active = false, index = 0, startTab = 'list', goSeq = 0, resizeTimer = 0;
 
+  // ---- update highlights --------------------------------------------------------------------------
+  // A changelog item can point at one of these (4th value, releases.js). The What's new window then offers
+  // "Show me", and the same card and spotlight as the tour point at the new thing. Same fields as a tour step.
+  // Every id used in releases.js must exist here (tests/releases.test.js checks it).
+  const SPOTLIGHTS = {
+    'level-card': {
+      tab: 'list',
+      needsLevels: true,
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        if (state.selectedId == null && state.filtered && state.filtered[0] && typeof selectLevel === 'function') selectLevel(state.filtered[0]);
+        await waitFor(() => q('#detailInner .detail-title .title-tools'), 3000);
+      },
+      // with the buttons folded away the button is not there to point at: show the row's arrow instead
+      target: () => { const b = q('#detailInner .detail-title [data-level-card]'); return b && b.offsetParent ? b : q('#detailInner .detail-title .title-tools'); },
+      side: 'bottom',
+      title: 'Level cards',
+      body: 'This button makes a picture of the level to copy or save, and you pick what it shows: the picture, position, points, tiers, tags, whether you completed it and more. It is also in a level’s right-click menu.',
+    },
+    'video-queue': {
+      tab: 'list',
+      needsLevels: true,
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        if (state.selectedId == null && state.filtered && state.filtered[0] && typeof selectLevel === 'function') selectLevel(state.filtered[0]);
+        await waitFor(() => q('#detailInner .detail-title .title-tools'), 3000);
+      },
+      target: () => { const b = q('#detailInner .detail-title [data-queue-add]'); return b && b.offsetParent ? b : q('#detailInner .detail-title .title-tools'); },
+      side: 'bottom',
+      title: 'Video queue',
+      body: 'This button adds the level’s video to the <b>video queue</b>. The queue plays one video after another in the corner player, and Next and Previous on your media keys move through it. <b>Queue</b> in the video bar opens it.',
+    },
+    'profile-card': {
+      tab: 'profile',
+      when: () => !!state.signedIn,
+      before: async () => { await waitFor(() => q('#profileContent [data-profile-card]'), 6000); },
+      target: () => q('#profileContent .profile-actions'),
+      side: 'right',
+      title: 'Profile cards and comparing',
+      body: '<b>Export card</b> makes a picture of this profile to copy or save. On another player’s profile, <b>Compare with me</b> shows which levels they have beaten that you have not, and the other way round.',
+    },
+    'level-buttons': {
+      tab: 'settings',
+      target: () => { const p = q('#toolPicker'); return p && p.closest('.settings-card'); },
+      side: 'left',
+      title: 'Level buttons',
+      body: 'Every button that can sit beside a level’s name is listed here. <b>Click one to show or hide it</b> everywhere; clicking it here does not use it.',
+    },
+    'gd-details': {
+      tab: 'settings',
+      target: () => { const t = q('#gdDetailsToggle'); return t && t.closest('.settings-card'); },
+      side: 'left',
+      title: 'GD level details',
+      body: 'Shows a level’s <b>length, objects, downloads, likes, rate type and in-game description</b> under its facts. Turn it off here and nothing is requested from the game server.',
+    },
+    'gd-extended': {
+      tab: 'settings',
+      target: () => { const t = q('#gdExtendedToggle'); return t && t.closest('.settings-card'); },
+      side: 'left',
+      title: 'Extended level info',
+      body: 'Adds the level’s <b>creator, stars, copied-from level, upload and update times and editor time</b> to the GD level details card. It needs GD level details to be on.',
+    },
+    'level-download': {
+      tab: 'settings',
+      target: () => { const b = q('#levelDlStart'); return b && b.closest('.setting-line'); },
+      side: 'left',
+      title: 'Download all level data',
+      body: 'Downloads the chosen data for every level, one level at a time. While it runs, the line next to <b>Stop</b> shows how many levels are done and <b>about how long is left</b>.',
+    },
+    'sync-timing': {
+      tab: 'settings',
+      target: () => { const l = q('#syncSaveLine'); return l && l.offsetParent ? l.parentElement : q('#syncDriveLine'); },
+      side: 'left',
+      title: 'Sync timing',
+      body: 'Once a Google Drive folder is chosen, the save, check, link and timer options sit side by side here.',
+    },
+    'settings-groups': {
+      tab: 'settings',
+      target: () => { const c = q('#bgStyleSelect'); return c && c.closest('.settings-card'); },
+      side: 'left',
+      title: 'Settings groups',
+      body: 'The Background card is split into <b>Backdrop</b>, <b>Blur and brightness</b> and <b>Pictures</b>. Appearance and Command palette have labelled groups too.',
+    },
+    'status-bar': {
+      tab: 'settings',
+      target: () => { const t = q('#statusDockToggle'); return t && t.closest('.setting-line'); },
+      side: 'left',
+      title: 'Status bar',
+      body: 'While something runs in the background (a download, a sync, a minimised video) a small bar pops up at the bottom of the window. Switch it off here.',
+    },
+    'level-buttons': {
+      tab: 'settings',
+      target: () => { const t = q('#toolPicker'); return t && t.closest('.settings-card'); },
+      side: 'left',
+      title: 'Level buttons',
+      body: 'Click a button to show or hide it everywhere. Which ones are hidden is saved with the <b>Demonlist settings</b> in the Google Drive save.',
+    },
+    'ui-size': {
+      tab: 'settings',
+      target: () => { const s = q('#uiScaleSlider'); return s && s.closest('.setting-line'); },
+      side: 'left',
+      title: 'Interface size',
+      body: 'Makes everything in the window larger or smaller. <b>Ctrl</b> or <b>Cmd</b> with <b>+</b> and <b>−</b> does the same, and <b>0</b> sets it back to 100%.',
+    },
+    'theme-system': {
+      tab: 'settings',
+      target: () => { const s = q('#themeAuto'); return s && s.closest('.settings-card'); },
+      side: 'left',
+      title: 'Light theme',
+      body: 'There is now a <b>Light</b> theme in the picker. <b>Match the system</b> uses it while the computer is in light mode and your chosen theme while it is in dark mode.',
+    },
+  };
+  let activeSteps = STEPS; // the tour, or the highlights being shown
+  let highlightMode = false;
+
   function build() {
     root = document.createElement('div');
     root.id = 'tour';
@@ -352,13 +470,14 @@
     const first = pos === 0, last = pos === visible.length - 1;
     card.querySelector('.tour-back').hidden = first;
     card.querySelector('.tour-skip').hidden = last;
-    card.querySelector('.tour-next').textContent = first ? 'Start tour' : (last ? 'Finish' : 'Next');
+    card.querySelector('.tour-next').textContent = highlightMode ? (last ? 'Done' : 'Next') : (first ? 'Start tour' : (last ? 'Finish' : 'Next'));
+    card.querySelector('.tour-skip').textContent = highlightMode ? 'Skip' : 'Skip tour';
     card.classList.remove('swap'); void card.offsetWidth; card.classList.add('swap'); // little fade for the new text
   }
 
   // Steps that make no sense right now (no level data yet, tab-bar options this platform lacks) are skipped.
   const stepOk = (s) => !(s.needsLevels && !(state.levels && state.levels.length)) && !(s.when && !s.when());
-  function visibleSteps() { return STEPS.map((s, i) => i).filter(i => stepOk(STEPS[i])); }
+  function visibleSteps() { return activeSteps.map((s, i) => i).filter(i => stepOk(activeSteps[i])); }
 
   // "Tabs in the top bar" options are hidden until that setting is on. For the steps that explain them they are
   // revealed temporarily (the setting itself is never touched) and put back as soon as the tour moves on.
@@ -372,7 +491,7 @@
 
   async function show(i) {
     const seq = ++goSeq;
-    const step = STEPS[i];
+    const step = activeSteps[i];
     index = i;
     setText(step, i);
     forceNavOptions(!!step.navOptions);
@@ -386,6 +505,7 @@
     let target = step.target;
     if (target && !step.noScroll) {
       const el = await waitFor(() => [].concat(resolve(target)).flat().find(Boolean), 1500);
+      if (el && window.unfoldSettingsFor) unfoldSettingsFor(el); // (a setting inside a folded category opens it)
       if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'nearest' });
       await sleep(60);
     } else if (target) {
@@ -402,7 +522,7 @@
     const visible = visibleSteps();
     const at = visible.indexOf(index);
     const to = visible[at + delta];
-    const cur = STEPS[index];
+    const cur = activeSteps[index];
     if (cur && cur.after) { try { cur.after(); } catch { /* ignore */ } }
     if (to === undefined) { if (delta > 0) finish(); return; }
     await show(to);
@@ -410,11 +530,14 @@
   const next = () => go(1);
   const back = () => go(-1);
 
+  let onHighlightDone = null; // what to do when the highlights end (the What's new window opens again)
   function finish() {
     if (!active) return;
     active = false;
+    const done = highlightMode ? onHighlightDone : null;
+    onHighlightDone = null;
     goSeq++;
-    const cur = STEPS[index];
+    const cur = activeSteps[index];
     if (cur && cur.after) { try { cur.after(); } catch { /* ignore */ } }
     if (typeof hideContextMenu === 'function') hideContextMenu();
     forceNavOptions(false);
@@ -422,7 +545,9 @@
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('resize', onResize);
     if (startTab && !q(`#tab-${startTab}.active`)) showTab(startTab);
-    if (typeof setSetting === 'function') setSetting('tourSeen', TOUR_VERSION);
+    if (!highlightMode && typeof setSetting === 'function') setSetting('tourSeen', TOUR_VERSION);
+    activeSteps = STEPS; highlightMode = false;
+    if (done) setTimeout(done, 250);
   }
 
   function onKey(e) {
@@ -438,6 +563,18 @@
 
   function startTour() {
     if (active) return;
+    activeSteps = STEPS; highlightMode = false;
+    launch();
+  }
+  // the highlights for the given ids (see SPOTLIGHTS); false when there is nothing to show
+  function startHighlights(ids, done) {
+    const list = (ids || []).map(id => SPOTLIGHTS[id]).filter(Boolean);
+    if (active || !list.length) return false;
+    activeSteps = list; highlightMode = true; onHighlightDone = typeof done === 'function' ? done : null;
+    launch();
+    return true;
+  }
+  function launch() {
     if (!root) build();
     const current = q('.tab.active');
     startTab = current ? current.id.replace(/^tab-/, '') : 'list';
@@ -459,6 +596,8 @@
   }
 
   window.startTour = startTour;
+  window.startHighlights = startHighlights;
+  window.hasHighlight = (id) => !!SPOTLIGHTS[id];
   // start once the app has loaded its settings, whichever of app.js / this file finished first
   if (window.appBooted) maybeStartTour();
   else window.addEventListener('aredl:ready', maybeStartTour, { once: true });
