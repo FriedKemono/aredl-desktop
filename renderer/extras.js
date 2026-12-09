@@ -88,11 +88,11 @@
       const p = document.createElement('p'); p.className = 'upd-sub'; p.textContent = notes.plain; m.body.appendChild(p);
     }
     const actions = document.createElement('div'); actions.className = 'upd-actions';
-    const later = document.createElement('button'); later.type = 'button'; later.className = 'btn btn-ghost'; later.textContent = 'Later';
-    const go = document.createElement('button'); go.type = 'button'; go.className = 'btn'; go.textContent = 'Restart now';
+    const later = document.createElement('button'); later.type = 'button'; later.className = 'btn btn-ghost small-btn'; later.textContent = 'Later';
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'btn small-btn'; go.textContent = 'Restart now';
     later.addEventListener('click', () => m.close());
     go.addEventListener('click', () => { go.disabled = true; go.textContent = 'Restarting…'; window.aredl.installUpdate().catch(() => {}); });
-    actions.append(later, go);
+    actions.append(go, later);
     m.body.appendChild(actions);
     const foot = document.createElement('p'); foot.className = 'upd-foot';
     foot.textContent = 'If you choose Later, it installs the next time you quit the app.';

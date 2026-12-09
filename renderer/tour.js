@@ -209,7 +209,7 @@
       target: ['#tab-personal .tab-title-row', '#plStatsBtn'],
       side: 'bottom',
       title: 'Personal list',
-      body: 'Your own hardest list, with attempts, physics, version, date and video for every level you’ve beaten. You can also log partial runs like <code>53-79</code>: they get their own list, and a level shows how few runs cover every % from 1 to 100. Click a stat to copy it, or export everything as CSV. The <b>Stats</b> button opens charts and a yearly recap.',
+      body: 'Your own hardest list, with attempts, physics, version, date and video for every level you’ve beaten. You can also log partial runs like <code>53-79</code>: they get their own list, and a level shows how few runs cover every % from 1 to 100. Click a stat to copy it, or export everything as CSV. The <b>Stats</b> button opens charts and tables, all on one page or split into tabs: overview, timeline, difficulty, attempts, details and a yearly recap.',
     },
     {
       id: 'topbar',
@@ -271,6 +271,49 @@
   // "Show me", and the same card and spotlight as the tour point at the new thing. Same fields as a tour step.
   // Every id used in releases.js must exist here (tests/releases.test.js checks it).
   const SPOTLIGHTS = {
+    'diff-examples': {
+      tab: 'list',
+      needsLevels: true,
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        if (state.selectedId == null && state.filtered && state.filtered[0] && typeof selectLevel === 'function') selectLevel(state.filtered[0]);
+        await waitFor(() => q('#detailInner .diff-eye'), 3000);
+      },
+      target: () => q('#detailInner .diff-eye') || q('#detailInner .level-facts'),
+      side: 'bottom',
+      title: 'Difficulty examples',
+      body: 'The eye beside a level’s difficulty opens the list of difficulties. Click one to see example levels of its tiers.',
+    },
+    'level-preview': {
+      tab: 'settings',
+      target: '#previewCard',
+      side: 'left',
+      title: 'Level previews',
+      body: 'Hold the pointer on a level name for about a second to see a preview with the level’s picture, its description, tags and packs. This setting switches it off.',
+    },
+    'settings-groups': {
+      tab: 'settings',
+      target: '#settingsJump',
+      side: 'bottom',
+      title: 'Settings groups',
+      body: 'Each button opens a category of settings and goes to it. The search box finds a single setting.',
+    },
+    'pl-stats': {
+      tab: 'personal',
+      target: ['#plStatsBtn', '#tab-personal .tab-title-row'],
+      side: 'bottom',
+      title: 'Personal list stats',
+      body: 'The <b>Stats</b> button opens an All page with every section under its heading, or one tab at a time (overview, timeline, difficulty, attempts, details, yearly recap), with a period choice for one year or all.',
+      before: async () => { if (typeof fx !== 'undefined' && fx.showStats) fx.showStats(true); await new Promise(r => setTimeout(r, 120)); },
+      after: () => { if (typeof fx !== 'undefined' && fx.showStats) fx.showStats(false); },
+    },
+    'fav-completed': {
+      tab: 'favourites',
+      target: () => q('#tab-favourites .fav-pill.fav-label') || q('#tab-favourites .tab-title-row'),
+      side: 'bottom',
+      title: 'Beaten, not accepted yet',
+      body: 'On a favourite that is not completed, open its label menu and choose <b>! Completed</b>. It moves to the Completed group with a “!” until the list counts it as completed.',
+    },
     'level-card': {
       tab: 'list',
       needsLevels: true,

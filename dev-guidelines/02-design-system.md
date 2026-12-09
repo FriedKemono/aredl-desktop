@@ -26,15 +26,47 @@ Every theme paints cards and controls with `--glass`, so the blurred level backd
 
 | Control | Markup / class |
 | --- | --- |
-| Button | `.btn` (filled accent, fully rounded, 13px / 700), `.btn.btn-ghost` (panel + border), `.small-btn` (30px high, 12px text), `.refresh-btn` (a tab’s Refresh), danger confirm button `.confirm-actions .btn.danger` (red, only for destructive questions) |
+| Button | `.btn` (filled accent, fully rounded, 13px / 700, **36px high** like every other control, filled or ghost), `.btn.btn-ghost` (panel + border), `.small-btn` (30px high, 12px text; the size for buttons in dialogs, prompts and settings rows), `.refresh-btn` (a tab’s Refresh), danger confirm button `.confirm-actions .btn.danger` (red, only for destructive questions) |
 | Icon button | `.btn.btn-ghost.icon-btn` |
 | Toggle | `<label class="checkbox-wrap"><input type="checkbox"> Label</label>`. Every checkbox in the app (also bare `label > input[type=checkbox]`) is drawn as a **pill with a small round dot** and the label text: dim outline when off, accent-soft background, accent border and filled dot when on, 45% opacity when disabled. The real `<input>` is hidden. There is no tick-box and no sliding switch; never style a checkbox on its own. |
-| Dropdown | a plain `<select>`; every `select` in the page is replaced by the custom dropdown at load (`enhanceSelect`: `.dd-btn` pill, 36px, chevron that turns accent when open; menu `.dd-menu`, 14px radius). In a settings row the button is at least 250px wide. Setting `.value` from code updates it. `setSelectDisabled(sel, bool)` disables it. |
+| Dropdown | **Always the custom dropdown, never the system one.** Write a plain `<select>` (class `fx-select` inside windows and charts): `enhanceSelect` turns it into the `.dd-btn` pill (36px, 13px / 500, chevron that turns accent when open) with the `.dd-menu` list (14px radius, 5px padding; items `.dd-item` 13px / 500, 9px radius, accent-soft on hover, accent text when selected). Selects that exist at load are converted once; a select added later, anywhere on the page, is converted by a page-wide observer, so no code has to call it. In a settings row the button is at least 250px wide. Setting `.value` from code updates it. `setSelectDisabled(sel, bool)` disables it. A new view must be checked for a native dropdown popup (there must be none). The only native control left is the OS colour picker for the custom accent (`input[type=color]`). |
 | Slider | `input[type=range]` with its value beside it (`.slider-wrap output`: monospace, 12px, accent colour, right aligned). A slider row in settings uses `.setting-line.slider-line` (label above, slider below, max 520px) |
-| Text input | `.fx-input` in dialogs (36px, 12px radius, accent border and 3px `--accent-soft` ring on focus); page-level inputs and search boxes (`.search-wrap`) are pills. Time and number fields follow the same height |
+| Text input | every text, password and number box is a 36px pill (`.fx-input`, `.pl-input`, search boxes, the filter bar’s number boxes); `.fx-input` has an accent border and 3px `--accent-soft` ring on focus. Only a `<textarea>` keeps rounded corners (12px) |
+| Close button | `.fx-x` (28px round, 14px SVG cross) for every window, notice and clear/dismiss button (`.notif-clear`, `.status-x`, `.settings-search-clear` share its size and hover). Never a ✕ text character |
+| Dialog buttons | in every dialog, prompt, notice and inline form: `.btn.small-btn` for the main action first, then `.btn-ghost.small-btn` for Cancel / Later / No, left-aligned in the row (`.confirm-actions`, `.upd-actions`, `.wn-foot`, `.pl-actions`, `.fx-row`, `.transfer-btns`); a destructive extra (Delete in the Add level window) sits at the far end. `danger` is only the red confirm button of `fx.confirm`; Delete / Forget / Clear buttons elsewhere are plain ghost buttons |
 | Level tool buttons | `.title-tools` > `.icon-tool` (one pill with thin dividers; they fold away behind the arrow) built by `levelToolsHtml()` |
-| Chips / pills | `.tag` (level tags, 10.5px, fully rounded), `.filter-pill` (30px, coloured by `--c`; active = 16% of that colour), `.opt-pill` (selectable, round dot like the toggle), `.tag-pill` (tag filter, include = green, exclude = red), `.fx-listchip` (list picker; `.on` = accent-soft, `.add` = dashed border), `.pack-chip` (a pack a level is in, tier colour dot via `--pack-bg`), `.upd-kind` (New / Improved / Fixed label in the update notice) |
-| Tooltip | `data-tip="text"` on any element: a small pill (11.5px / 600) on `--bg` with a border, drawn by the app itself (`#tip`, z-index 10020); native `title=` tooltips are turned off. Never use `title=` for new tooltips. Suppressed while a tab is dragged. Near a screen edge, flip the pill (see `.fav-card .icon-tool[data-tip]::after`). |
+| Chips / pills | `.tag` (level tags, 10.5px, fully rounded), `.filter-pill` (30px, coloured by `--c`; active = 16% of that colour), `.opt-pill` (30px) (selectable, round dot like the toggle), `.tag-pill` (tag filter, include = green, exclude = red), `.fx-listchip` (30px, like `.filter-pill`; list picker and tab pills; `.on` = accent-soft, `.add` = dashed border), `.pack-chip` (a pack a level is in, tier colour dot via `--pack-bg`), `.upd-kind` (New / Improved / Fixed label in the update notice) |
+| Tooltip | `data-tip="text"` on any element: a small pill (11.5px / 600) on `--bg` with a border, drawn by the app itself (`#tip`, z-index 10020); native `title=` tooltips are turned off. A level name (`a[data-jump]`) never shows a tip, since it has the level preview; do not put `data-tip` on it, and a `data-tip` on something that contains level names is ignored while the pointer is over one. Never use `title=` for new tooltips. Suppressed while a tab is dragged. Near a screen edge, flip the pill (see `.fav-card .icon-tool[data-tip]::after`). |
+
+## Every other element
+
+The controls above plus these make up every element of the app. A new element copies the row that matches it; if none matches, add a row here with it.
+
+| Element | Spec |
+| --- | --- |
+| Tab title and description | `.tab-header h2` (19px) with a `.dim` description (13px) under it. No back or close button in a tab's own view: the button that opened a view (Stats, What if…) toggles it. |
+| Section heading | `.settings-section` and `.fx-stat-heading`: 11.5px / 800, uppercase, 0.12em spacing, `--text-dim`, a fading rule after it. One style for any heading that divides a page; Settings sections fold when clicked. |
+| Card | `.settings-card`, `.fx-stat-sec`, `.profile-card`, …: `--glass` fill (`--panel` without glass), 1px `--border`, `--radius` (14px), padding 18 × 20 (settings) or 14 × 16 (stats). Title: `h3` 15px / 700. |
+| Stat tile | `.fx-tile` (14px radius, 12 × 14 padding): title 11px / 700 uppercase, value 19px / 800, sub line 12px `--text-dim`. A value or sub line may be a level link. |
+| Tab pills | `.fx-listchip` (30px, 12.5px / 600) in a `.fx-listbar`; `.on` = accent-soft fill. Used for list pickers, stats tabs, the jump row under the Settings search (`.settings-jump`). |
+| Table | `.fx-table`: header 11px / 700 uppercase `--text-dim`; rows 12.5px with a 1px top rule; numbers right aligned (a head starting with `>`); a row copies on click. |
+| Rows of facts | `.fx-recap` (`kvList`): label left in `--text-dim`, value right in bold, a rule between rows; two columns when wide. |
+| Charts | see “Personal list stats”: columns with axes, guide lines and a click-to-open detail; line; donut with legend; bars for rankings only. Colours: `--accent`, then the data palette in `PALETTE`; grey (`--text-faint`) for “none / not set”. |
+| Level link | `<a href="#" class="level-link" data-jump="ID">`: bold, dashed underline, opens the level (Ctrl / Cmd-click adds it to the range). Holding the pointer on it opens the level preview. Every level name that can be opened is one. |
+| Level preview | `.lvl-preview` (340px, `--radius`, z-index 10015): the level’s picture dimmed behind the text, name 15px / 700, facts 12px, description (4 lines), tags and packs as `.tag`. Setting `levelPreview`. |
+| Tags | `.tag` (10.5px pill) for a level’s tags and packs; `.tag-pill` (12px / 600) for the tag filter; `.pack-chip` for a pack that can be opened; `.badge` (10px / 800 accent pill) for counts. |
+| Empty and loading states | `.state` (13.5px `--text-dim`, 40px padding; `.error` red) for a whole view; `.fx-note` (13px) and `.fx-note.small` / `.fx-hint` (11.5px) for a line under a control or chart. Say what is missing and what fills it. |
+| Scrollbar | 10px wide, transparent track, `--border` thumb with 6px radius. Do not restyle per view. |
+| Detail panel | the brace-and-panel under a clicked chart column: `.fx-detail` (a curly brace pointing up at the column, then a `.fx-detail-panel` with the column’s title, Copy and close, and a list of level links with their values). |
+| Copyable value | `.fx-copy` (stats) or `.copyable` with `data-copy`: pointer cursor, accent on hover, copies on click (a link inside it still follows). |
+
+Rules that apply to every element:
+
+1. Hover, focus, selected and disabled look the same as the matching element above (hover: border to `--accent-soft2`; selected: accent-soft fill, accent text; disabled: 45–50% opacity).
+2. Nothing uses the system look: no native dropdown list, no `title=` tooltip, no `alert` / `confirm` / `prompt` (use `fx.confirm`, `fx.openModal`, toasts). The only exception is the OS colour picker.
+3. Anything with a number or a level name can be copied or opened by a click, and says so in its tip (`data-tip`) unless it is a level link.
+4. Anything clickable is reachable by keyboard (`tabindex="0"`, Enter / Space) and has an accessible label when it is only an icon.
+5. Colours come from the tokens (`rgba(var(--ov),…)` for overlays); check the Light theme.
 
 ## Settings
 
@@ -69,19 +101,27 @@ A theme is an entry in `THEMES` (`app.js`) with the colours in the token table; 
 - **Modal:** `fx.openModal({ title, wide, persistent, onClose })` returns `{ body, box, overlay, close }`. Build the content with `el()` helpers; rows use `.fx-row`, notes `.fx-note` / `.fx-hint`, lists `.fx-list` > `.fx-listrow`. Only one modal is open at a time.
 - **Context menu:** `showContextMenu(x, y, items)`; item = `{ label, onClick, disabled?, danger? }` or `{ separator: true }`. Level menus are built by `levelMenuItems()`.
 - **Toast:** `showToast(text)` (pill-ish box on `--panel`, accent-soft border, bottom centre, 28px up); with a button `fx.actionToast(text, label, onClick)`. A long notice takes a duration: `showToast(text, ms)`.
-- **Question window:** `fx.confirm(...)` — body text `.confirm-text`, buttons right-aligned in `.confirm-actions` (Cancel ghost, then the action; `danger: true` makes the action red).
+- **Question window:** `fx.confirm(...)` — body text `.confirm-text`, buttons left-aligned in `.confirm-actions` (the action first, then Cancel ghost; `danger: true` makes the action red).
 - **Level card window:** `.card-preview` (12px radius, `--glass` fill, canvas at most 42vh high) over a one-line `.fx-hint` note, then option groups: a `.fx-label` heading and an `.fx-row` of pill toggles and `.card-choice` dropdowns (label above, `select.fx-select`), and a `.card-actions` row (Copy image `.btn`, Save as PNG… `.btn-ghost`, Reset options `.btn-ghost.small-btn`). The image itself has its own look, described in 03-patterns.md.
 - **Compare window:** `.cmp-grid` (three columns, `--radius`, glass fill; the higher value gets `.lead`, accent), then `.fx-listchip` tabs (`.cmp-tabs`) and the shared `.pack-level-list` rows.
 - **Level buttons row:** one pill (`.title-tools`) with thin dividers, an arrow first and the buttons after it; `.title-tools.end` mirrors it for the right end of a container. In Settings the same icons are switches, `.tool-pick` (a pill: icon and name, accent-soft when shown, struck through and dim when hidden).
 - **Profile actions:** `.profile-actions`, a centred row of `.btn.btn-ghost.small-btn` under the clan line. **Bulk actions:** `.multi-actions`, a wrapped row of the same buttons under the level range’s tags.
 - **Queue window:** `.queue-list` of `.fx-manage-row`; the row that is playing gets `.playing` (accent-soft fill, 10px radius).
-- **“Show me” button:** `.wn-show` (`.btn.btn-ghost.small-btn`) sits at the end of a changelog item in the What’s new window; the window’s footer holds Show me what’s new (ghost) and Got it (filled), right-aligned with an 8px gap.
+- **“Show me” button:** `.wn-show` (`.btn.btn-ghost.small-btn`) sits at the end of a changelog item in the What’s new window; the window’s footer holds Got it (filled) and Show me what’s new (ghost), left-aligned with an 8px gap.
 - **Update notice / list window:** `.upd-list` of `.upd-item` cards (glass fill, 10px radius, bold title, `.upd-kind` label); `.pack-view-top` + `.pack-level-list` is the shared look for windows that list levels (pack view, difficulty list, last shown levels).
 - **Floating bars at the bottom:** `.idle-offer` (idle screen result) and the status bar `#statusDock` (chips for a minimised or paused video, downloads, a sync) are rounded pills on `--panel`, fixed to the bottom centre / right, 20–22px from the edge. Chips sit side by side and pop up / down from the bottom.
 - **Banner rows:** `.completed-banner` (a level; `--bg-thumb` is its picture, class `has-bg`), `.pack-banner` / `.pack-card` (a pack; `--pack-bg` is the tier colour), `.submission-card`.
 - **GD level details card:** `.gd-details` (glass fill, `--radius`, 14px / 18px padding) under a level’s facts: `.gd-head` (accent uppercase `.gd-title`, the rate on the right), `.gd-stats` (four `.gd-stat` columns with thin dividers, `.stat-label` over a 17px `.gd-value`), `.gd-desc` after a top border. The rate name has the rate’s colour as its text outline (`-webkit-text-stroke` with `paint-order: stroke fill`, colour from `Pure.GD_RATES`).
 - **Raw API response box:** `rawDetails(summary, data)` returns a `<details class="debug-info">`. Hidden unless "Show raw API responses" is on. Add one to every view that loads API data.
 - **Command palette rows:** `{ kind, label, hint, run }`: `label` is the short name, `hint` says what choosing it does — see `05-writing.md`.
+
+## Personal list stats
+
+`fx.showStats(on, tab)` (`features.js`) opens the Stats view of the Personal list. Its tabs are `.fx-listchip` pills (`STATS_TABS`: All, Overview, Timeline, Difficulty, Attempts, Details, Yearly recap); All stacks every tab under a `.fx-stat-heading`. Two dropdowns in `.fx-stats-head` (Year, Month) limit the charts to a year, a month of a year, or a month across all years; `periodSeries()` picks per year, per month or per day to suit.
+
+Pick the chart by the data: **`columns`** for values in order along a scale (years, months, tiers, ranges: numbers on the side, names at the bottom, dashed guide lines across, a small grey stub for an empty place, columns capped at 64px wide); **`lineChart`** for something that builds up over time; **`donut`** for parts of a whole (physics, video sites); **`bars`** only for rankings of named things and progress rows; **`table`** when several numbers belong to one row. Other blocks: `tilesOf` (`.fx-tiles`), `secOf` (`.fx-stat-sec`), `kvList` (`.fx-recap`), `grid2`. A click on a column opens its detail (a brace pointing at the column and the levels it is made of: give each chart item `rows` and the chart `info(x)` / `rank(x)`). Level names are `lvlLink(x)` (an `a[data-jump]`, so they open the level and get the hover preview); numbers, rows and columns are `copyMark`ed and copy on click (`.fx-copy`). Everything is worked out from `plEntries()` / `plResolve()` in `statsData()`; nothing is requested. A new chart is a new `secOf` in a tab function; a new tab is an entry in `STATS_TABS` plus a builder in `renderStats` (its palette entry comes from `fx.statsTabs`).
+
+Attempt ranges (`attemptRanges`) suit hard levels: 0–1k, 1–2.5k, 2.5–5k, 5–10k, 10–15k, 15–20k, then one column per 10k up to the highest.
 
 ## Layout rules
 
@@ -108,6 +148,7 @@ A theme is an entry in `THEMES` (`app.js`) with the colours in the token table; 
 | idle screen offer (`.idle-offer`), the reorder hint bar before it is raised | 10005 |
 | tab drag ghost / drop marker | 10006 |
 | dropdown / context / calendar menus raised above a modal (`.dd-menu, .ctx-menu, .cal-pop`), modals (`.fx-overlay`) | 10010 |
+| level preview (`.lvl-preview`) | 10015 |
 | tooltips (`#tip`; its base rule says 10002 but a later rule sets 10020), toasts (`.fx-toast`) | 10020 |
 | tour (`#tour`) | 100000 |
 | **corner player** (`.video-dock.mini`, only inside the corner player window) | 2147483000 |

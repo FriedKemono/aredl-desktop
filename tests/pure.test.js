@@ -128,7 +128,8 @@ test('card options are cleaned per kind', () => {
 test('parseGdLevel reads the facts of a level from the game server’s reply', () => {
   const desc = Buffer.from('Good luck').toString('base64').replace(/\+/g, '-').replace(/\//g, '_');
   const reply = `1:128:2:Name:3:${desc}:10:1208129:14:130684:15:4:18:10:19:1500:42:3:45:70000#1:1#x#0:0:10#hash`;
-  assert.deepEqual(Pure.parseGdLevel(reply, 128), { length: 4, objects: 70000, downloads: 1208129, likes: 130684, rate: 'mythic', description: 'Good luck' });
+  const got = Pure.parseGdLevel(reply, 128), want = { length: 4, objects: 70000, downloads: 1208129, likes: 130684, rate: 'mythic', description: 'Good luck' };
+  assert.deepEqual(Object.fromEntries(Object.keys(want).map(k => [k, got[k]])), want); // the extended facts (creator, coins, song …) have their own empty defaults
   assert.equal(Pure.parseGdLevel(reply, 129), null, 'a reply for a different level is no answer');
   assert.equal(Pure.parseGdLevel('-1', 128), null);
   assert.equal(Pure.parseGdLevel('', 128), null);

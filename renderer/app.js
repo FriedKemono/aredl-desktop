@@ -485,6 +485,8 @@ applyRawVisibility();
 
 // Settings › GD level details: on unless switched off. Nothing is requested from the game server while it is off.
 const gdDetailsOn = () => appSettings.gdDetails !== false;
+const levelPreviewOn = () => appSettings.levelPreview !== false; // the preview that opens when a level name is hovered for a moment
+$('#levelPreviewToggle').addEventListener('change', () => { setSetting('levelPreview', $('#levelPreviewToggle').checked); });
 // Settings › Extended level info: off unless switched on. It only adds to the GD level details card (the same reply), so it asks for nothing more.
 const gdExtendedOn = () => appSettings.gdExtended === true;
 $('#gdExtendedToggle').addEventListener('change', () => {
@@ -1053,6 +1055,16 @@ window.addEventListener('blur', () => navDragEnd(false));
     hd.addEventListener('click', () => setFolded(hd, !hd.classList.contains('folded')));
     hd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFolded(hd, !hd.classList.contains('folded')); } });
   });
+  // a row of chips under the search box: one per category, to open it and go there
+  const jump = document.createElement('div'); jump.className = 'fx-listbar settings-jump'; jump.id = 'settingsJump';
+  heads.forEach(hd => {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'fx-listchip'; b.textContent = hd.querySelector('.ss-label').textContent;
+    b.addEventListener('click', () => { setFolded(hd, false); hd.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+    jump.appendChild(b);
+  });
+  const searchBox = root.querySelector('.settings-search'), searchInput = $('#settingsSearch');
+  if (searchBox) searchBox.after(jump);
+  if (searchInput) searchInput.addEventListener('input', () => { jump.hidden = !!searchInput.value.trim(); });
   // something inside a folded category has to be shown (a command palette result, a tour step): its category opens first
   window.unfoldSettingsFor = (el) => {
     if (!el || !el.closest) return;
@@ -1370,7 +1382,7 @@ function offerLiteMode() {
   el.className = 'perf-nudge';
   el.setAttribute('role', 'alert');
   el.innerHTML = `<div class="perf-text"><b>Running slowly?</b><span>Lite mode turns off blur, shadows and animations to speed things up. You can change it any time in Settings → Appearance.</span></div>
-    <div class="perf-actions"><button class="btn btn-ghost" type="button" data-act="no">No thanks</button><button class="btn" type="button" data-act="yes">Switch to Lite mode</button></div>`;
+    <div class="perf-actions"><button class="btn small-btn" type="button" data-act="yes">Switch to Lite mode</button><button class="btn btn-ghost small-btn" type="button" data-act="no">No thanks</button></div>`;
   document.body.appendChild(el);
   el.addEventListener('click', (e) => {
     const b = e.target.closest('button');
@@ -1450,6 +1462,7 @@ async function initSettings() {
   if (customBg.on) setPageBackground(null); // a chosen backdrop shows from the start, before any level is opened
   applyRawVisibility();
   $('#gdDetailsToggle').checked = gdDetailsOn();
+  $('#levelPreviewToggle').checked = levelPreviewOn();
   $('#gdExtendedToggle').checked = gdExtendedOn();
   $('#statusDockToggle').checked = appSettings.showStatusDock !== false;
   applyAdvancedVisibility();
@@ -2558,7 +2571,10 @@ const FAV_LABELS = [
   { key: 'dropped',    name: 'Dropped',         color: '#ef4444' },
 ];
 const STATUS_COLORS = { 'Main List': 'var(--accent)', 'Extended List': '#38bdf8', 'Legacy': '#c2410c', 'Pending': '#eab308', 'Removed': '#ef4444' };
-const favLabelOf = (key) => FAV_LABELS.find(x => x.key === key) || FAV_LABELS[0];
+// "! Completed": a level that was beaten but is not accepted on the list yet. It sits in the Completed group with a "!" (and keeps its picker) until the list
+// really counts it as completed, and then it shows the plain "✓ Completed".
+const FAV_BEATEN = { key: 'completed', name: 'Completed', color: '#4ade80' };
+const favLabelOf = (key) => FAV_LABELS.find(x => x.key === key) || (key === FAV_BEATEN.key ? FAV_BEATEN : FAV_LABELS[0]);
 
 async function setFavLabel(levelId, key) {
   const f = state.favourites.find(x => String(x.level_id) === String(levelId));
@@ -2632,12 +2648,14 @@ function renderFavourites() {
     const l = r.live;
     const hasPos = r.position != null;
     const pills = [];
-    const completed = modeStore[r.mode].completedIds.has(String(r.level_id));
+    const accepted = modeStore[r.mode].completedIds.has(String(r.level_id)); // the list counts it as completed
+    const pending = !accepted && !customList && r.label === FAV_BEATEN.key;  // beaten, not accepted yet
+    const completed = accepted || pending;
     const lab = favLabelOf(r.label);
     if (mode === 'all' && r.mode === 'platformer') pills.push(`<span class="fav-pill status">Platformer</span>`); // (the All view mixes both lists)
     if (r.status) pills.push(`<span class="fav-pill status">${escapeHtml(r.status)}</span>`);
-    if (completed) pills.push(`<span class="fav-pill done">✓ Completed</span>`);
-    else if (!customList) pills.push(`<button class="fav-pill fav-label" data-fav-label="${escapeHtml(r.level_id)}" style="--c:${lab.color}" title="Change what this favourite is for"><i class="dot"></i>${escapeHtml(lab.name)}<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg></button>`);
+    if (accepted) pills.push(`<span class="fav-pill done">✓ Completed</span>`);
+    else if (!customList) pills.push(`<button class="fav-pill fav-label" data-fav-label="${escapeHtml(r.level_id)}" style="--c:${lab.color}" title="${pending ? 'Beaten, but not accepted on the list yet. Click to change' : 'Change what this favourite is for'}"><i class="dot"></i>${escapeHtml(pending ? '! Completed' : lab.name)}<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg></button>`);
     if (l && l.points != null) pills.push(`<span class="fav-pill stat pts" title="Points"><b>${escapeHtml(formatPoints(l.points))}</b><small>pts</small></span>`);
     if (l && l.edel_enjoyment != null) pills.push(`<span class="fav-pill stat edel" title="EDEL enjoyment rating"><small>EDEL</small><b>${escapeHtml(enjText(l))}</b></span>`);
     const pubName = l && l.publisher_id != null ? publisherNames.get(String(l.publisher_id)) : null;
@@ -2657,7 +2675,7 @@ function renderFavourites() {
 
   // Sorting by list or category groups the cards under coloured headers.
   const sortMode = customList ? 'position' : (appSettings.favSort || 'category');
-  const isDone = (r) => modeStore[r.mode].completedIds.has(String(r.level_id));
+  const isDone = (r) => modeStore[r.mode].completedIds.has(String(r.level_id)) || (!customList && r.label === FAV_BEATEN.key);
   const groupBy = (keyOf, nameOf, colorOf, order) => {
     const by = new Map();
     rows.forEach(r => { const k = keyOf(r); if (!by.has(k)) by.set(k, []); by.get(k).push(r); });
@@ -2686,8 +2704,8 @@ document.addEventListener('click', (e) => {
   const id = pill.dataset.favLabel;
   const cur = (state.favourites.find(x => String(x.level_id) === String(id)) || {}).label || 'favourited';
   const r = pill.getBoundingClientRect();
-  showContextMenu(r.left, r.bottom + 6, FAV_LABELS.map(o => ({
-    label: o.name, color: o.color, checked: o.key === cur, onClick: () => setFavLabel(id, o.key),
+  showContextMenu(r.left, r.bottom + 6, [...FAV_LABELS, FAV_BEATEN].map(o => ({
+    label: o.key === FAV_BEATEN.key ? '! Completed' : o.name, color: o.color, checked: o.key === cur, onClick: () => setFavLabel(id, o.key),
   })));
 });
 
@@ -3243,6 +3261,30 @@ const DEMON_DIFFS = [
   { name: 'Divine Demon', lo: 37, hi: 38, color: '#2a0f4a' }, { name: 'Silent Demon', lo: 39, hi: null, color: '#1b0a30' },
   { name: 'Infinite Demon', lo: null, hi: null, top: 1, color: '#000000' },
 ];
+// Example levels of each tier (Tier 21 to 39), shown when a difficulty is opened in the difficulties window
+const DIFF_EXAMPLES = {
+  21: ['Cataclysm', 'HyperSonic', 'Incipient', 'Maths', 'STRATUS'],
+  22: ['Crowd Control', 'Cupid', 'HURRICANE', 'Retention', 'sunburn'],
+  23: ['Concaved Memories', 'Glide', 'Maybe Possibly Thing', 'Niflheim', 'U235'],
+  24: ['Bloodbath', 'Conical Depression', 'Prismatic Haze', 'Triple Six', 'burn to dust'],
+  25: ['Artifice', 'Blade of Justice', 'Phobos', 'Sakupen Hell', 'hot rod'],
+  26: ['Anoxysm', 'Athanatos', 'Carnage Mode', 'SPEEDRUN', 'SubSonic'],
+  27: ['Black Blizzard', 'DMG CTRL', 'Surge of the Shield', 'Void Wave', 'Ziroikabi'],
+  28: ['Artificial Ascent', 'Bausha Vortex', 'Crystal', 'Edelweiss', 'Killbot'],
+  29: ['Chromatic Haze', 'Erebus', 'Kuzureta', 'Nightshade', 'Timor'],
+  30: ['Cybernetic Crescent', 'Shmarley Ville', 'Sink', 'Sonic Wave', 'Yatagarasu'],
+  31: ['AKIRA', 'Arctic Lights', 'Nhelv', 'Plasma Pulse Finale', 'Spectrum Cyclone'],
+  32: ['Bloodlust', 'Congregation', 'Fog', 'Sazerix', 'Sigma'],
+  33: ['Cognition', 'Coral Cave', 'RUST', 'Ragnarok', 'The Rupture'],
+  34: ['ConClusion', 'Hard Machine', 'NEUTRA', 'Renevant', 'Sky Shredder'],
+  35: ['Critical Heat', 'Oblivion', 'Tartarus', 'The Golden', 'Verdant Landscape'],
+  36: ['Collapse', 'Edge of Destiny', 'Midnight', 'The Yangire', 'walter white'],
+  37: ['COMBUSTION', 'MINUSdry', 'Saul Goodman', 'Solar Flare', 'poocubed'],
+  38: ['Abyss of Darkness', 'Deimos', 'Kyouki', 'Menace', 'Slaughterhouse'],
+  39: ['Acheron', 'Anathema', 'Nullscapes', 'Tidal Wave', 'andromeda'],
+};
+// the tiers of a difficulty that have examples, as [tier, names]
+const diffExamples = (d) => Object.keys(DIFF_EXAMPLES).map(Number).filter(t => d.lo != null && t >= d.lo && (d.hi == null || t <= d.hi)).sort((a, b) => a - b).map(t => [t, DIFF_EXAMPLES[t]]);
 const PL_DIFFS = Object.fromEntries(DEMON_DIFFS.map(d => [d.name, d.color]));
 const diffTierText = (d) => (d.top ? `Top ${d.top}` : d.hi == null ? `Tiers ${d.lo}+` : d.lo === d.hi ? `Tier ${d.lo}` : `Tiers ${d.lo}\u2013${d.hi}`);
 // Which difficulty a level is: its tier rounded to the nearest whole number, and the #1 of the classic list is an Infinite Demon whatever its tier.
@@ -4778,11 +4820,24 @@ function openDiffModal(name, estimated = false) {
       <span class="pack-view-stat"><strong>${escapeHtml(diffTierText(cur))}</strong></span>
       <span class="pack-view-stat">${estimated ? 'estimated from the level below' : 'this level’s difficulty'}</span>
     </div>` : ''}
-    <div class="pack-level-list diff-list">${DEMON_DIFFS.map(d => `<div class="completed-banner diff-row${d.name === name ? ' current' : ''}" style="--c:${d.color};">
-      <span class="c-rank">${escapeHtml(diffTierText(d))}</span>
-      <div class="c-main"><div class="c-name">${escapeHtml(d.name)}</div></div>
-    </div>`).join('')}</div>`;
+    <div class="pack-level-list diff-list">${DEMON_DIFFS.map(d => {
+      const eg = diffExamples(d), open = eg.length && d.name === name;
+      return `<div class="diff-item"><div class="completed-banner diff-row${d.name === name ? ' current' : ''}${eg.length ? ' has-eg' : ''}${open ? ' open' : ''}" style="--c:${d.color};"${eg.length ? ` role="button" tabindex="0" aria-expanded="${open ? 'true' : 'false'}" data-diff-toggle` : ''}>
+        <span class="c-rank">${escapeHtml(diffTierText(d))}</span>
+        <div class="c-main"><div class="c-name">${escapeHtml(d.name)}</div></div>
+        ${eg.length ? '<svg class="diff-chev" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg>' : ''}
+      </div>${eg.length ? `<div class="diff-eg"${open ? '' : ' hidden'}>${eg.map(([t, names]) => `<div class="diff-eg-line"><span class="diff-eg-tier">Tier ${t}</span><span class="diff-eg-names">${names.map(escapeHtml).join(', ')}</span></div>`).join('')}</div>` : ''}</div>`;
+    }).join('')}</div>`;
 }
+// a difficulty row with examples opens and closes its list of levels
+function toggleDiffRow(row) {
+  const eg = row.parentElement.querySelector('.diff-eg');
+  if (!eg) return;
+  const open = eg.hidden;
+  eg.hidden = !open; row.classList.toggle('open', open); row.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+document.addEventListener('click', (e) => { const row = e.target.closest('[data-diff-toggle]'); if (row) toggleDiffRow(row); });
+document.addEventListener('keydown', (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches && e.target.matches('[data-diff-toggle]')) { e.preventDefault(); toggleDiffRow(e.target); } });
 document.addEventListener('click', (e) => {
   const eye = e.target.closest('.diff-eye');
   if (eye) openDiffModal(eye.dataset.diff, eye.dataset.est === '1');
@@ -5150,7 +5205,7 @@ function statusSet(key, spec, opts = {}) {
   if (bsig !== c.btnSig) { // (the buttons are rebuilt only when they change, e.g. Pause to Play)
     c.btnSig = bsig;
     q('.status-btns').innerHTML = (spec.buttons || []).map(b => b.act === 'close'
-      ? `<button type="button" class="status-x" data-act="close" aria-label="${escapeHtml(b.tip || 'Stop')}" data-tip="${escapeHtml(b.tip || 'Stop')}">×</button>`
+      ? `<button type="button" class="status-x" data-act="close" aria-label="${escapeHtml(b.tip || 'Stop')}" data-tip="${escapeHtml(b.tip || 'Stop')}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>`
       : `<button type="button" class="btn btn-ghost small-btn" data-act="${escapeHtml(b.act)}"${b.tip ? ` data-tip="${escapeHtml(b.tip)}"` : ''}>${escapeHtml(b.label)}</button>`).join('');
   }
 }
@@ -8096,7 +8151,7 @@ function renderNotifications() {
         <span>${linkLevelNames(n.text, { id: n.levelId, name: n.levelName })}</span>
         <span class="notif-right">
           ${n.type ? `<span class="tag" style="color:${n.hex};border-color:${n.hex};flex:none;">${escapeHtml(n.type)}</span>` : ''}
-          <button class="notif-clear" data-notif-clear="${escapeHtml(n.id)}" title="Clear this notification" aria-label="Clear this notification">✕</button>
+          <button class="notif-clear" data-notif-clear="${escapeHtml(n.id)}" title="Clear this notification" aria-label="Clear this notification"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
         </span>
       </div>
       ${n.date ? `<div class="date">${escapeHtml(n.date.toLocaleString())} · ${escapeHtml(formatRelativeTime(n.date))}</div>` : ''}
@@ -8594,6 +8649,14 @@ addModeSelect('leaderboard', () => { lbState.data = null; loadLeaderboard(1); })
 }
 
 document.querySelectorAll('select').forEach(enhanceSelect);
+// a dropdown made later (a chart's period choice, a window, a list) gets the same custom look as the ones above
+new MutationObserver((muts) => {
+  for (const m of muts) m.addedNodes.forEach(n => {
+    if (n.nodeType !== 1) return;
+    if (n.matches('select:not([data-dd])')) enhanceSelect(n);
+    n.querySelectorAll('select:not([data-dd])').forEach(enhanceSelect);
+  });
+}).observe(document.body, { childList: true, subtree: true });
 
 // ---------------------------------------------------------------------------
 // Sliders: a filled rail, a round handle, a value bubble while you hover/drag, and
@@ -8715,7 +8778,7 @@ document.querySelectorAll('input[type=range]').forEach(enhanceSlider);
     const el = e.target.closest && e.target.closest('[data-tip]');
     if (el === target) return;
     hide();
-    if (!el) return;
+    if (!el || e.target.closest('a[data-jump]')) return; // a level name has its own preview: no tip over it
     target = el;
     timer = setTimeout(() => show(el), 350);
   });

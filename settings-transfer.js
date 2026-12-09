@@ -80,6 +80,7 @@ const SPEC = {
   showRaw:         { label: 'Raw API responses',       check: bool },
   showSongNames:   { label: 'Show song names',         check: bool },
   gdDetails:       { label: 'GD level details',        check: bool },
+  levelPreview:    { label: 'Level previews on hover', check: bool },
   gdExtended:      { label: 'Extended level info',     check: bool },
   levelCache:      { label: 'Keep level data',         check: bool },
   levelCacheDays:  { label: 'Level data lifetime',     check: oneOf(0, 1, 7, 30) },

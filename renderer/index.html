@@ -420,13 +420,13 @@
         <p class="dim">Paste your AREDL API key to enable your profile, completed-levels view, submissions, and desktop notifications. The key is encrypted with your OS keychain and stored only on this machine — it is never sent anywhere except api.aredl.net.</p>
         <div class="signin-row">
           <input id="apiKeyInput" type="password" placeholder="API key" autocomplete="off">
-          <button id="signInBtn" class="btn">Sign in</button>
-          <button id="signOutBtn" class="btn btn-ghost" hidden>Sign out</button>
+          <button id="signInBtn" class="btn small-btn">Sign in</button>
+          <button id="signOutBtn" class="btn btn-ghost small-btn" hidden>Sign out</button>
         </div>
         <div id="signinMsg" class="msg"></div>
       </div>
 
-      <h3 class="settings-section">App preferences</h3>
+      <h3 class="settings-section">Look &amp; feel</h3>
       <div class="settings-card">
         <h3>Theme</h3>
         <p class="dim">Pick a colour scheme. Glass and Adaptive Glass are see-through; Adaptive Glass also takes its colours from the level you're looking at.</p>
@@ -498,15 +498,6 @@
               <option value="gamma">Gamma-corrected average</option>
               <option value="vivid">Most vivid colour (original)</option>
             </select>
-          </div>
-        </div>
-      </div>
-      <div class="settings-card">
-        <h3>Dates</h3>
-        <div class="setting-lines">
-          <div class="setting-line slider-line">
-            <div class="setting-label"><strong>Relative time decimal precision</strong><small>How precisely "x days ago" is written. 0 shows "3 days ago", 2 shows "3.25 days ago".</small></div>
-            <div class="slider-wrap"><input type="range" id="dateDpSlider" min="0" max="2" step="1" data-suffix=" dp"><output id="dateDpOut"></output></div>
           </div>
         </div>
       </div>
@@ -590,6 +581,21 @@
         </div>
       </div>
       <div class="settings-card">
+        <h3>Dates</h3>
+        <div class="setting-lines">
+          <div class="setting-line slider-line">
+            <div class="setting-label"><strong>Relative time decimal precision</strong><small>How precisely "x days ago" is written. 0 shows "3 days ago", 2 shows "3.25 days ago".</small></div>
+            <div class="slider-wrap"><input type="range" id="dateDpSlider" min="0" max="2" step="1" data-suffix=" dp"><output id="dateDpOut"></output></div>
+          </div>
+        </div>
+      </div>
+      <h3 class="settings-section">Level pages</h3>
+      <div class="settings-card">
+        <h3>Level buttons</h3>
+        <p class="dim">The buttons beside a level’s name. Click one to show or hide it everywhere (the level panel, level ranges and the Favourites and Followed cards); clicking here does not use the button. Highlighted buttons are shown.</p>
+        <div id="toolPicker" class="tool-picker"></div>
+      </div>
+      <div class="settings-card">
         <h3>Videos</h3>
         <div class="setting-lines">
           <div class="setting-line">
@@ -604,6 +610,87 @@
           <div class="setting-line">
             <div class="setting-label"><strong>Media keys</strong><small>While a video is closed with keep playing, the play/pause, next and previous keys control it (next and previous move through the results of Find Video). The rest of the time the keys stay with other apps.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="mediaKeys"> Media keys</label>
+          </div>
+        </div>
+      </div>
+      <div class="settings-card">
+        <h3>GD level details</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Show GD level details</strong><small>Shows a level’s length, object count, downloads, likes, coins, game version, rate type and in-game description under its facts, in the level panel and the level range. The details come from the game server, one request for each level that is opened. While this is off, nothing is requested.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="gdDetailsToggle"> Show GD level details</label>
+          </div>
+        </div>
+      </div>
+      <div class="settings-card">
+        <h3>Extended level info</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Show extended level info</strong><small>Adds the level’s creator, stars, the level it was copied from, when it was uploaded and last updated, and its editor time to the GD level details card, in the level panel and the level range. It comes from the same game server request, so nothing more is asked. It needs GD level details to be on.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="gdExtendedToggle"> Show extended level info</label>
+          </div>
+        </div>
+      </div>
+      <div class="settings-card" id="previewCard">
+        <h3>Level previews</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Preview a level on hover</strong><small>Holding the pointer on a level name for about a second opens a small preview with the level’s picture, description, tags and packs. The details and packs are loaded the way the level page loads them and show in the request log.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="levelPreviewToggle"> Preview a level on hover</label>
+          </div>
+        </div>
+      </div>
+      <h3 class="settings-section">Navigation &amp; shortcuts</h3>
+      <div class="settings-card" id="navCard">
+        <h3>Navigation</h3>
+        <div class="setting-lines">
+          <div class="setting-line" id="navTopWrap" hidden>
+            <div class="setting-label"><strong>Tabs in the top bar</strong><small>Moves the tabs out of the side bar and into the title bar.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="navTopToggle"> Show in top bar</label>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Menu button for extra tabs</strong><small>Adds a small ⋯ button that tucks tabs away so the bar doesn't get crowded. In the top bar, drop tabs onto it while reordering. With the tabs in the side bar, the button sits above Settings and a tab is moved in or out by right-clicking it.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="navMenuToggle"> Use a menu button</label>
+          </div>
+        <div id="navTopOptions" hidden>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Tab names in the top bar</strong><small>Icons-only tabs expand when you hover them.</small></div>
+            <select id="navCompactSelect">
+              <option value="off">Always show names</option>
+              <option value="always">Icons only (hover to expand)</option>
+              <option value="fullscreen">Icons only in fullscreen</option>
+            </select>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Order and side of the tabs</strong><small>Drag tabs around, and drop them on the left, the right, or into the menu button.</small></div>
+            <button class="btn btn-ghost small-btn" id="navReorderBtn">Reorder tabs</button>
+          </div>
+        </div>
+        </div>
+        <p class="dim" id="navNoTitlebar" style="margin:0;">The top bar tabs are only available on Windows. Press F11 for fullscreen.</p>
+      </div>
+      <div class="settings-card" id="paletteCard">
+        <h3>Command palette</h3>
+        <div class="setting-lines">
+          <div class="setting-sep"><span>In the app</span></div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Open with</strong><small>The key that opens the command palette (search for levels, players, settings, lists, notifications and more). A plain key works whenever a text box is not focused; add Ctrl / Cmd, Alt or Shift for a shortcut that works anywhere.</small></div>
+            <div class="keybind-row">
+              <button class="keybind-btn" id="paletteKeyBtn" type="button" aria-label="Change the command palette key"><kbd id="paletteKeyText">`</kbd></button>
+              <button class="btn btn-ghost small-btn" id="paletteKeyReset" type="button">Reset</button>
+            </div>
+          </div>
+          <div class="setting-sep"><span>From anywhere</span></div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Open from anywhere</strong><small>With the separate key below, the command palette opens in its own small window on the screen in use while AREDL Desktop is in the background, minimised or hidden. The app only comes forward once a result is chosen. The key above only works inside the app.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="globalPaletteOn"> Open from anywhere</label>
+          </div>
+          <div class="setting-line" id="globalKeyLine">
+            <div class="setting-label"><strong>Global key</strong><small>Needs Ctrl / Cmd or Alt. Another app that already uses the same keys stops it from working.</small></div>
+            <div class="keybind-row">
+              <button class="keybind-btn" id="globalKeyBtn" type="button" aria-label="Change the global key"><kbd id="globalKeyText">Ctrl+Shift+K</kbd></button>
+              <button class="btn btn-ghost small-btn" id="globalKeyReset" type="button">Reset</button>
+            </div>
           </div>
         </div>
       </div>
@@ -631,35 +718,7 @@
           </div>
         </div>
       </div>
-      <div class="settings-card" id="navCard">
-        <h3>Navigation</h3>
-        <div class="setting-lines">
-          <div class="setting-line" id="navTopWrap" hidden>
-            <div class="setting-label"><strong>Tabs in the top bar</strong><small>Moves the tabs out of the side bar and into the title bar.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="navTopToggle"> Show in top bar</label>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Menu button for extra tabs</strong><small>Adds a small ⋯ button that tucks tabs away so the bar doesn't get crowded. In the top bar, drop tabs onto it while reordering. With the tabs in the side bar, the button sits above Settings and a tab is moved in or out by right-clicking it.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="navMenuToggle"> Use a menu button</label>
-          </div>
-        <div id="navTopOptions" hidden>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Tab names in the top bar</strong><small>Icons-only tabs expand when you hover them.</small></div>
-            <select id="navCompactSelect">
-              <option value="off">Always show names</option>
-              <option value="always">Icons only (hover to expand)</option>
-              <option value="fullscreen">Icons only in fullscreen</option>
-            </select>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Order and side of the tabs</strong><small>Drag tabs around, and drop them on the left, the right, or into the menu button.</small></div>
-            <button class="btn btn-ghost" id="navReorderBtn">Reorder tabs</button>
-          </div>
-        </div>
-        </div>
-        <p class="dim" id="navNoTitlebar" style="margin:0;">The top bar tabs are only available on Windows. Press F11 for fullscreen.</p>
-      </div>
-
+      <h3 class="settings-section">Startup &amp; notifications</h3>
       <div class="settings-card">
         <h3>Startup &amp; updates</h3>
         <div class="setting-lines">
@@ -691,21 +750,6 @@
           </div>
         </div>
       </div>
-
-      <div class="settings-card" id="displayCard">
-        <h3>Display problems</h3>
-        <div class="setting-lines">
-          <div class="setting-line">
-            <div class="setting-label"><strong>Hardware acceleration</strong><small>Turn it off if the window ever turns grey or blank. The app restarts when this changes. It stays on this computer.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="hwAccel"> Hardware acceleration</label>
-          </div>
-          <div class="setting-line">
-            <div class="setting-label"><strong>Event log</strong><small>A short log of crashes, a stuck page and graphics problems, for reporting a bug.</small></div>
-            <button class="btn btn-ghost small-btn" id="openEventLog" type="button">Show the log</button>
-          </div>
-        </div>
-      </div>
-
       <div class="settings-card" id="notifyCard">
         <h3>Desktop notifications</h3>
         <div class="setting-lines">
@@ -732,56 +776,20 @@
           </div>
         </div>
       </div>
-
-      <div class="settings-card" id="paletteCard">
-        <h3>Command palette</h3>
+      <div class="settings-card" id="displayCard">
+        <h3>Display problems</h3>
         <div class="setting-lines">
-          <div class="setting-sep"><span>In the app</span></div>
           <div class="setting-line">
-            <div class="setting-label"><strong>Open with</strong><small>The key that opens the command palette (search for levels, players, settings, lists, notifications and more). A plain key works whenever a text box is not focused; add Ctrl / Cmd, Alt or Shift for a shortcut that works anywhere.</small></div>
-            <div class="keybind-row">
-              <button class="keybind-btn" id="paletteKeyBtn" type="button" aria-label="Change the command palette key"><kbd id="paletteKeyText">`</kbd></button>
-              <button class="btn btn-ghost small-btn" id="paletteKeyReset" type="button">Reset</button>
-            </div>
+            <div class="setting-label"><strong>Hardware acceleration</strong><small>Turn it off if the window ever turns grey or blank. The app restarts when this changes. It stays on this computer.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="hwAccel"> Hardware acceleration</label>
           </div>
-          <div class="setting-sep"><span>From anywhere</span></div>
           <div class="setting-line">
-            <div class="setting-label"><strong>Open from anywhere</strong><small>With the separate key below, the command palette opens in its own small window on the screen in use while AREDL Desktop is in the background, minimised or hidden. The app only comes forward once a result is chosen. The key above only works inside the app.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="globalPaletteOn"> Open from anywhere</label>
-          </div>
-          <div class="setting-line" id="globalKeyLine">
-            <div class="setting-label"><strong>Global key</strong><small>Needs Ctrl / Cmd or Alt. Another app that already uses the same keys stops it from working.</small></div>
-            <div class="keybind-row">
-              <button class="keybind-btn" id="globalKeyBtn" type="button" aria-label="Change the global key"><kbd id="globalKeyText">Ctrl+Shift+K</kbd></button>
-              <button class="btn btn-ghost small-btn" id="globalKeyReset" type="button">Reset</button>
-            </div>
+            <div class="setting-label"><strong>Event log</strong><small>A short log of crashes, a stuck page and graphics problems, for reporting a bug.</small></div>
+            <button class="btn btn-ghost small-btn" id="openEventLog" type="button">Show the log</button>
           </div>
         </div>
       </div>
 
-      <div class="settings-card">
-        <h3>Level buttons</h3>
-        <p class="dim">The buttons beside a level’s name. Click one to show or hide it everywhere (the level panel, level ranges and the Favourites and Followed cards); clicking here does not use the button. Highlighted buttons are shown.</p>
-        <div id="toolPicker" class="tool-picker"></div>
-      </div>
-      <div class="settings-card">
-        <h3>GD level details</h3>
-        <div class="setting-lines">
-          <div class="setting-line">
-            <div class="setting-label"><strong>Show GD level details</strong><small>Shows a level’s length, object count, downloads, likes, coins, game version, rate type and in-game description under its facts, in the level panel and the level range. The details come from the game server, one request for each level that is opened. While this is off, nothing is requested.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="gdDetailsToggle"> Show GD level details</label>
-          </div>
-        </div>
-      </div>
-      <div class="settings-card">
-        <h3>Extended level info</h3>
-        <div class="setting-lines">
-          <div class="setting-line">
-            <div class="setting-label"><strong>Show extended level info</strong><small>Adds the level’s creator, stars, the level it was copied from, when it was uploaded and last updated, and its editor time to the GD level details card, in the level panel and the level range. It comes from the same game server request, so nothing more is asked. It needs GD level details to be on.</small></div>
-            <label class="checkbox-wrap"><input type="checkbox" id="gdExtendedToggle"> Show extended level info</label>
-          </div>
-        </div>
-      </div>
       <h3 class="settings-section">Data loading</h3>
       <div class="settings-card wide">
         <h3>Level data</h3>
@@ -829,7 +837,7 @@
             <div class="setting-label"><strong>Look up the rest</strong><small id="songBulkInfo">Finds the names of all songs on the lists, about one per second so the game server isn’t hammered. It runs in the background and you can stop it any time.</small></div>
             <div class="transfer-btns">
               <button class="btn btn-ghost small-btn" id="songBulkBtn">Look up all song names</button>
-              <button class="btn btn-ghost small-btn danger" id="songForgetBtn" data-tip="Delete every saved song name">Forget all song names</button>
+              <button class="btn btn-ghost small-btn" id="songForgetBtn" data-tip="Delete every saved song name">Forget all song names</button>
               <button class="btn btn-ghost small-btn" id="songBulkStopBtn" hidden>Stop</button>
             </div>
           </div>
@@ -985,15 +993,15 @@
         <div class="setting-lines">
           <div class="setting-line">
             <div class="setting-label"><strong>Version <span id="appVersion">…</span></strong><small id="updateStatus">The installed app checks for updates by itself and asks before restarting.</small></div>
-            <button class="btn btn-ghost" id="updateCheckBtn" type="button">Check for updates</button>
+            <button class="btn btn-ghost small-btn" id="updateCheckBtn" type="button">Check for updates</button>
           </div>
           <div class="setting-line">
             <div class="setting-label"><strong>App tour</strong><small>A quick walkthrough of search, the right-click menu, favourites, the personal list, tabs and themes.</small></div>
-            <button class="btn btn-ghost" id="tourReplayBtn" type="button">Replay tour</button>
+            <button class="btn btn-ghost small-btn" id="tourReplayBtn" type="button">Replay tour</button>
           </div>
           <div class="setting-line">
             <div class="setting-label"><strong>Changelog</strong><small>What changed in every version of the app.</small></div>
-            <button class="btn btn-ghost" id="whatsNewBtn" type="button">View changelog</button>
+            <button class="btn btn-ghost small-btn" id="whatsNewBtn" type="button">View changelog</button>
           </div>
         </div>
         <p class="dim" style="margin:12px 0 0;">
@@ -1010,15 +1018,15 @@
 
 <div class="modal-backdrop" id="whatsNew" hidden>
   <div class="modal wn-modal" role="dialog" aria-label="What's new">
-    <div class="modal-head"><h3 id="whatsNewTitle">What’s new</h3><button class="icon-tool" id="whatsNewClose" aria-label="Close">✕</button></div>
+    <div class="modal-head"><h3 id="whatsNewTitle">What’s new</h3><button class="fx-x" id="whatsNewClose" type="button" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button></div>
     <div class="modal-body" id="whatsNewBody"></div>
-    <div class="wn-foot"><button class="btn btn-ghost" id="whatsNewShow" type="button" hidden>Show me what’s new</button><button class="btn" id="whatsNewOk" type="button">Got it</button></div>
+    <div class="wn-foot"><button class="btn small-btn" id="whatsNewOk" type="button">Got it</button><button class="btn btn-ghost small-btn" id="whatsNewShow" type="button" hidden>Show me what’s new</button></div>
   </div>
 </div>
 
 <div class="modal-backdrop" id="searchHelp" hidden>
   <div class="modal" role="dialog" aria-label="Searching the list">
-    <div class="modal-head"><h3>Searching the list</h3><button class="icon-tool" id="searchHelpClose" aria-label="Close">✕</button></div>
+    <div class="modal-head"><h3>Searching the list</h3><button class="fx-x" id="searchHelpClose" type="button" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button></div>
     <div class="modal-body">
       <p class="dim">Everything below can be mixed in one search box.</p>
       <div class="help-grid">
@@ -1045,7 +1053,7 @@
 
 <div class="modal-backdrop" id="plModal" hidden>
   <div class="modal pl-modal" role="dialog" aria-label="Personal list entry">
-    <div class="modal-head"><h3 id="plModalTitle">Add level</h3><button class="icon-tool" id="plModalClose" aria-label="Close">✕</button></div>
+    <div class="modal-head"><h3 id="plModalTitle">Add level</h3><button class="fx-x" id="plModalClose" type="button" aria-label="Close"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button></div>
     <div class="modal-body">
       <div class="pl-picker">
         <label class="pl-label">Level</label>
@@ -1086,10 +1094,10 @@
       </div>
 
       <div class="pl-actions">
-        <button class="btn btn-ghost" id="plDelete" hidden>Delete</button>
+        <button class="btn small-btn" id="plSave">Save</button>
+        <button class="btn btn-ghost small-btn" id="plCancel">Cancel</button>
         <span style="flex:1"></span>
-        <button class="btn btn-ghost" id="plCancel">Cancel</button>
-        <button class="btn" id="plSave">Save</button>
+        <button class="btn btn-ghost small-btn" id="plDelete" hidden>Delete</button>
       </div>
     </div>
   </div>
@@ -1112,6 +1120,7 @@
   <script src="card.js"></script>
   <script src="compare.js"></script>
   <script src="queue.js"></script>
+<script src="preview.js"></script>
 <script src="tour.js"></script>
 <script src="whatsnew.js"></script>
 </body>

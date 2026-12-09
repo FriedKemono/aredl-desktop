@@ -9,6 +9,21 @@
 // ---------------------------------------------------------------------------
 const APP_RELEASES = [
   {
+    version: '1.3.0',
+    date: '08-12-2026',
+    title: 'Completed favourites, personal list stats and consistent controls',
+    items: [
+      ['new', 'The Personal list Stats view opens on an All page that shows every section under its heading, and can be split into tabs: Overview, Timeline, Difficulty, Attempts, Details and Yearly recap. It adds averages and medians, highlights, a year-by-year table, month and weekday patterns, the longest break and month streak, tier, difficulty and placement breakdowns, attempt ranges, physics, version and video breakdowns, and year-over-year changes in the recap. A year and a month choice limits the charts to a year, a month of a year, or one month across all years. Column charts show numbers on the side, names at the bottom and guide lines, with small grey marks for empty places; the completions graph has the same. Clicking a column opens the levels it is made of. Level names are links to the level, and clicking a number or row copies it.', 'Personal list stats', 'pl-stats'],
+      ['new', 'Holding the pointer on a level name for about a second opens a small preview with the level’s picture behind it, its description, tags and packs. It can be switched off in Settings › Level pages.', 'Level previews', 'level-preview'],
+      ['improved', 'The App preferences settings are split into Look & feel, Level pages, Navigation & shortcuts and Startup & notifications, and a row of buttons under the search box opens a category.', 'Settings groups', 'settings-groups'],
+      ['improved', 'Controls with the same function now share one style. Filled and outlined buttons have the same height, dialog buttons are small with the main action first, every window closes with the same round close button, text boxes are pills of one height, filter and list chips share one height, and Delete and Forget buttons are plain outlined buttons like the other settings buttons.', 'Consistent controls'],
+      ['new', 'Each difficulty in the difficulties window opens when clicked and lists example levels of its tiers (Tier 21 to 39). The difficulty of the level being viewed is open at first.', 'Difficulty examples', 'diff-examples'],
+      ['new', 'A favourite that is not completed can be marked “! Completed” from its label menu. It moves to the Completed group, for a level that was beaten but is not accepted on the list yet. Its label keeps the menu, so it can be changed back. Once the list counts the level as completed, it shows “✓ Completed” instead.', 'Beaten, not accepted yet', 'fav-completed'],
+      ['improved', 'Level cards show the GDDL tier rounded to 2 decimal places, such as 4.00 and 12.35.', 'Tiers to 2 decimal places'],
+      ['improved', 'The list card for Favourites and custom lists has a Levels section: it lists every level in the list to choose which ones the card shows, and a Backdrop level choice for whose picture is the background. The choices are kept until the app is closed.', 'List card levels and backdrop'],
+    ],
+  },
+  {
     version: '1.2.9',
     date: '05-12-2026',
     title: 'Status bar',

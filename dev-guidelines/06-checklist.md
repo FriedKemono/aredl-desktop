@@ -19,3 +19,6 @@
 - [ ] Package named `aredl-desktop-VERSION.zip`.
 - [ ] Run `npm test` (the `tests/` folder: pure functions in `renderer/pure.js`, the sync spec, the 429 learning). New logic that does not need the page or Electron goes in `renderer/pure.js` with a test.
 - [ ] Things measured on one computer (found rate limits, peaks) stay out of the sync spec; every other new setting goes in it.
+- [ ] New content is modelled on the nearest existing feature and reuses its helpers, classes, wording and behaviour (`07-follow-existing.md`).
+- [ ] No native dropdown list or system tooltip appears in the new view; every `<select>` is the custom dropdown, and level names are `a[data-jump]` links.
+- [ ] A new chart is the type that suits its data, has axes and guide lines (columns) and a click-to-open detail, and its numbers copy on click.

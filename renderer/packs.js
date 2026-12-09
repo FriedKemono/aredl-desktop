@@ -94,7 +94,7 @@
     if (!levels.length) { morphPanel(() => { zone.innerHTML = ''; }); return; }
     const mode = (levels[0] && modeOfLevel(levels[0])) || tabModes.list;
     if (!multiLoaded || !packIndex[mode]) {
-      morphPanel(() => { zone.innerHTML = `<button type="button" class="btn btn-ghost small-btn" id="multiLoadPacks">Load packs</button> <span class="dim">Shows which packs these levels are in.</span>`; });
+      morphPanel(() => { zone.innerHTML = `<button type="button" class="btn btn-ghost" id="multiLoadPacks">Load packs</button> <span class="dim">Shows which packs these levels are in.</span>`; });
       return;
     }
     const rows = levels.map(l => ({ l, packs: packIndex[mode].get(String(l.level_id)) || [] })).filter(r => r.packs.length);
@@ -133,6 +133,7 @@
       img.src = url;
     });
   }
+  window.packsOfLevel = packsOfLevel; // also used by the level preview
   window.attachLevelPictures = attachLevelPictures; // also used by the list of the levels the idle screen showed
   function findPack(tiers, packId) {
     for (const t of tiers) for (const p of (t.packs || [])) if (String(p.id) === String(packId)) return { pack: p, tier: t };

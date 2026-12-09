@@ -317,7 +317,7 @@
       difficulty: diff.diff, estimated: diff.estimated, points: level.points != null ? formatPoints(level.points) : '',
       enjoyment: level.edel_enjoyment != null ? Math.round(level.edel_enjoyment) + '%' : '',
       levelId: level.level_id != null ? String(level.level_id) : '', nlw: level.nlw_tier || '',
-      gddl: level.gddl_tier != null ? fmtTier(level.gddl_tier) : '', song,
+      gddl: level.gddl_tier != null && Number.isFinite(Number(level.gddl_tier)) ? Number(level.gddl_tier).toFixed(2) : (level.gddl_tier != null ? fmtTier(level.gddl_tier) : ''), song,
       tags: Array.isArray(level.tags) ? level.tags.filter(Boolean) : [],
       publisher: detail ? personName(detail.publisher) || '' : '', verifiers,
       completed: signedIn() ? modeStore[mode].completedIds.has(String(level.level_id)) : null,
@@ -593,9 +593,14 @@
     const note = el('div', 'fx-hint card-note', 'Preparing the card…');
     m.body.append(frame, note);
 
-    const pics = {}; // the picture for each source, loaded once
+    const pics = {}; // the picture for each level and source, loaded once
     let fresh = false; // set while the picture is being reloaded
-    const loadPicture = (source) => { if (!pics[source]) pics[source] = def.picLevel ? levelPicture(def.picLevel.level, def.picLevel.mode, source, fresh) : Promise.resolve(null); return pics[source]; };
+    const picOf = () => (typeof def.picLevel === 'function' ? def.picLevel() : def.picLevel) || null; // (a card can let the person choose which level's picture it uses)
+    const loadPicture = (source) => {
+      const pl = picOf(), k = `${pl ? `${pl.mode}:${pl.level.level_id}` : ''}|${source}`;
+      if (!pics[k]) pics[k] = pl ? levelPicture(pl.level, pl.mode, source, fresh) : Promise.resolve(null);
+      return pics[k];
+    };
     let seq = 0;
     async function redraw() {
       const mine = ++seq;
@@ -612,8 +617,9 @@
       frame.style.setProperty('--ar', String(W / H));
       def.draw(canvas, data, o, o.picture ? pic : null, palette(accent), false);
       const ownPic = pic && String(pic.key).startsWith('a:');
-      note.textContent = def.picLevel && o.picture && !pic ? 'There is no picture for this one (AREDL has none and its video is unknown, or it did not load), so the card uses a plain background. “Reload picture” tries again.'
-        : def.picLevel && o.picture && o.pictureSource === 'youtube' && ownPic ? 'No YouTube video is known for this level, so AREDL’s picture is used.'
+      const hasPic = !!picOf();
+      note.textContent = hasPic && o.picture && !pic ? 'There is no picture for this one (AREDL has none and its video is unknown, or it did not load), so the card uses a plain background. “Reload picture” tries again.'
+        : hasPic && o.picture && o.pictureSource === 'youtube' && ownPic ? 'No YouTube video is known for this level, so AREDL’s picture is used.'
         : 'The preview is the picture that is copied or saved.';
       def.data = data;
     }
@@ -692,7 +698,7 @@
       const box = el('div', 'card-group');
       box.appendChild(el('div', 'card-group-title', grp.title));
       const grid = el('div', 'card-grid'), row = el('div', 'fx-row');
-      grp.controls.forEach((ctl) => (ctl.type === 'toggle' ? addToggle(row, ctl.key, ctl.label) : ctl.type === 'slider' ? addSlider(grid, ctl) : ctl.type === 'colour' ? addColour(grid, ctl) : addChoice(grid, ctl)));
+      grp.controls.forEach((ctl) => (ctl.type === 'custom' ? ctl.build(box, () => redraw()) : ctl.type === 'toggle' ? addToggle(row, ctl.key, ctl.label) : ctl.type === 'slider' ? addSlider(grid, ctl) : ctl.type === 'colour' ? addColour(grid, ctl) : addChoice(grid, ctl)));
       if (grid.children.length) box.appendChild(grid);
       if (row.children.length) box.appendChild(row);
       if (grp.note) box.appendChild(el('div', 'fx-hint', grp.note));
@@ -705,7 +711,7 @@
     copyBtn.type = saveBtn.type = reloadBtn.type = resetBtn.type = 'button';
     reloadBtn.dataset.tip = 'Asks for the level’s picture again, in case it did not load';
     actions.append(copyBtn, saveBtn);
-    if (def.picLevel) actions.appendChild(reloadBtn);
+    if (def.picLevel) actions.appendChild(reloadBtn); // (a function: the picture can change with the choice)
     actions.appendChild(resetBtn);
     m.body.appendChild(actions);
 
@@ -795,16 +801,72 @@
   fx.openListCard = async function (list) {
     if (!list || !list.items || !list.items.length) { showToast('Add a level to the list first'); return; }
     try { await Promise.all([...new Set(list.items.map(i => (i.mode === 'platformer' ? 'platformer' : 'classic')))].map(mode => ensureLevels(mode))); } catch { /* use what is loaded */ }
-    const d = listData(list);
+    const full = listData(list);
+    // Which levels the card shows and which level's picture is its backdrop. Chosen here, kept until the app is closed (a list's levels are its own, so it is not a setting).
+    const memory = fx._listCardPicks || (fx._listCardPicks = new Map());
+    const memKey = list.fav ? 'favourites' : `list:${list.name}`;
+    const picks = memory.get(memKey) || { hidden: new Set(), bg: '' };
+    memory.set(memKey, picks);
+    const keyOf = (x) => `${x.mode}:${x.level_id}`;
+    const known = new Set(full.items.map(keyOf));
+    [...picks.hidden].forEach(k => { if (!known.has(k)) picks.hidden.delete(k); }); // (a level that is no longer in the list)
+    if (picks.bg && !known.has(picks.bg)) picks.bg = '';
+    if (picks.hidden.size >= full.items.length) picks.hidden.clear();
+    const shown = () => listData({ ...list, items: list.items.filter(it => !picks.hidden.has(`${it.mode === 'platformer' ? 'platformer' : 'classic'}:${it.level_id}`)) });
+    const backdrop = () => { // the chosen level, or the hardest one that is shown
+      const pick = full.items.find(x => keyOf(x) === picks.bg && x.level);
+      if (pick) return { level: pick.level, mode: pick.mode };
+      const top = shown().top;
+      return top ? { level: top, mode: modeOfLevel(top) } : null;
+    };
+    const levelsControl = {
+      type: 'custom',
+      build: (box, redraw) => {
+        const tools = el('div', 'fx-row');
+        const all = el('button', 'btn btn-ghost small-btn', 'Show all'), none = el('button', 'btn btn-ghost small-btn', 'Show only the backdrop level');
+        all.type = none.type = 'button';
+        const listBox = el('div', 'card-levels');
+        const boxes = [];
+        const limit = () => { // keeps at least one level on the card
+          const count = full.items.length - picks.hidden.size;
+          boxes.forEach(({ input, key }) => { input.disabled = count <= 1 && !picks.hidden.has(key); });
+        };
+        full.items.forEach((it) => {
+          const key = keyOf(it), wrap = el('label', 'checkbox-wrap card-level');
+          const input = el('input'); input.type = 'checkbox'; input.checked = !picks.hidden.has(key);
+          wrap.append(input, el('span', 'card-level-pos', it.position != null ? `#${it.position}` : '—'), el('span', 'card-level-name', it.name));
+          input.addEventListener('change', () => { if (input.checked) picks.hidden.delete(key); else picks.hidden.add(key); limit(); redraw(); });
+          boxes.push({ input, key }); listBox.appendChild(wrap);
+        });
+        all.addEventListener('click', () => { picks.hidden.clear(); boxes.forEach(b => { b.input.checked = true; }); limit(); redraw(); });
+        none.addEventListener('click', () => { // only the level whose picture is the backdrop (the hardest shown one when none is chosen)
+          const keep = backdrop(); if (!keep) return;
+          const kk = `${keep.mode}:${keep.level.level_id}`;
+          picks.hidden = new Set(full.items.map(keyOf).filter(k => k !== kk));
+          boxes.forEach(b => { b.input.checked = b.key === kk; }); limit(); redraw();
+        });
+        tools.append(all, none);
+        const choice = el('div', 'card-choice');
+        choice.appendChild(el('span', 'fx-hint', 'Backdrop level'));
+        const sel = el('select', 'fx-select');
+        const auto = el('option', null, 'The hardest level shown'); auto.value = ''; sel.appendChild(auto);
+        full.items.filter(x => x.level).forEach((it) => { const op = el('option', null, `${it.position != null ? `#${it.position} ` : ''}${it.name}`); op.value = keyOf(it); sel.appendChild(op); });
+        sel.value = picks.bg;
+        sel.addEventListener('change', () => { picks.bg = sel.value; redraw(); });
+        box.append(tools, listBox, choice);
+        limit();
+      },
+    };
     openCardWindow({
-      kind: 'list', title: 'List card', setting: 'listCard', picLevel: d.top ? { level: d.top, mode: modeOfLevel(d.top) } : null,
-      colourLabel: 'Taken from the hardest level’s picture', pictureLabel: 'Hardest level’s picture',
+      kind: 'list', title: 'List card', setting: 'listCard', picLevel: backdrop,
+      colourLabel: 'Taken from the backdrop level’s picture', pictureLabel: 'Backdrop level’s picture',
       groups: [
+        { title: 'Levels', controls: [levelsControl] },
         { title: 'Details', controls: [{ type: 'toggle', key: 'positions', label: 'Positions' }, { type: 'toggle', key: 'points', label: 'List points' }, { type: 'toggle', key: 'summary', label: 'Summary tiles' }] },
         { title: 'Completion', note: doneNote(), controls: [{ type: 'choice', key: 'completion', labels: { off: 'Not shown', done: 'Tick the completed levels' }, label: 'Completed levels', disabled: !signedIn() }] },
         { title: 'Extras', controls: [{ type: 'toggle', key: 'brand', label: 'AREDL Desktop mark' }] },
       ],
-      load: async () => d, draw: drawList, filename: () => `${list.name} - list card`, reopen: () => fx.openListCard(list),
+      load: async () => shown(), draw: drawList, filename: () => `${list.name} - list card`, reopen: () => fx.openListCard(list),
     });
   };
 
