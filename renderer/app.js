@@ -3099,6 +3099,16 @@ function plSorted() {
   return rows.sort(sorters[mode] || byTier);
 }
 // Runs (anything that isn't a plain completion), in the chosen order
+// A run can be moved into its level's 100% row (entry.inLevel); it then shows only there. If the level has no 100% run (any more), the run shows in the Runs list again.
+const plOpenRuns = new Set(); // level keys whose 100% row is open
+async function plMoveRuns(ids, into) {
+  let n = 0;
+  personalList.forEach(e => { if (ids.includes(e.id) && !!e.inLevel !== into) { if (into) e.inLevel = true; else delete e.inLevel; n++; } });
+  if (!n) return;
+  if (!(await savePersonal())) return;
+  renderPersonal();
+  showToast(into ? `${n === 1 ? 'Run' : n + ' runs'} moved into the level` : `${n === 1 ? 'Run' : n + ' runs'} moved out`);
+}
 const plLevelKey = (x) => String(x.e.level_id ?? x.r.id ?? x.r.name ?? '');
 const byLevelKey = (a, b) => plLevelKey(a).localeCompare(plLevelKey(b));
 // The fewest runs that, between them, contain every % from 1 to 100. They may overlap, and they don't
@@ -3172,11 +3182,22 @@ function plStatsHtml(done) {
   return `<div class="pl-section-title">Statistics <span class="dim-count">(${done.length} completed)</span></div>${rows}`;
 }
 
+// the play and edit buttons of an entry (in a row, and in the runs inside a level)
+function plActionButtons(e, r) {
+  return `${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}<button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>`;
+}
+
 function renderPersonal() {
   const el = document.getElementById('plTable');
   if (!el) return;
   const done = plSorted();
-  const progress = plProgressRows();
+  const allRuns = plProgressRows();
+  const doneKeys = new Set(done.map(plLevelKey));
+  const isNested = (x) => x.e.inLevel === true && doneKeys.has(plLevelKey(x)); // shown inside its level's 100% row
+  const progress = allRuns.filter(x => !isNested(x)); // the Runs list
+  const nestedByKey = new Map(), looseByKey = new Map();
+  allRuns.forEach(x => { const m = isNested(x) ? nestedByKey : looseByKey, k = plLevelKey(x); m.set(k, [...(m.get(k) || []), x]); });
+  const byRunOrder = (a, b) => (plStartOf(a.e) ?? 0) - (plStartOf(b.e) ?? 0) || Number(a.e.percent) - Number(b.e.percent);
   const totalPts = done.reduce((sum, x) => sum + (x.r.pointsNum || 0), 0);
   $('#plCount').textContent = plEntries().length
     ? `(${done.length}${totalPts ? ` · ${totalPts.toLocaleString(undefined, { maximumFractionDigits: 2 })} pts` : ''})`
@@ -3201,9 +3222,14 @@ function renderPersonal() {
       ? `<span class="pl-pct"><b>${plRunText(e)}</b></span>`
       : `<span class="pl-rank"><span class="pl-rank-wrap"><b class="rank-badge">${rank}</b>${tag ? `<span class="pl-rank-tag">(${tag})</span>` : ''}</span></span>`;
     const dayText = days != null ? plDaysText(e.date) : '';
-    return `<div class="pl-row${cls}${inProgress ? ' progress' : ''}"${inProgress ? ` style="--from:${plStartOf(e) ?? 0}%;--pct:${Number(e.percent)}%"` : ''}>
+    const key = plLevelKey({ e, r }), nested = inProgress ? [] : (nestedByKey.get(key) || []);
+    const isOpen = nested.length && plOpenRuns.has(key);
+    const toggle = nested.length ? ` data-pl-toggle="${escapeHtml(key)}" tabindex="0" role="button" aria-expanded="${isOpen ? 'true' : 'false'}"` : '';
+    const chev = '<svg class="sub-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg>';
+    const nameExtras = nested.length ? `<span class="pl-sub-runs">${nested.length} ${nested.length === 1 ? 'run' : 'runs'}</span>${chev}` : '';
+    return `<div class="pl-row${cls}${inProgress ? ' progress' : ''}${nested.length ? ' has-runs' : ''}${isOpen ? ' open' : ''}"${toggle}${inProgress ? ` style="--from:${plStartOf(e) ?? 0}%;--pct:${Number(e.percent)}%"` : ''}>
       ${first}
-      <span class="pl-name">${r.jumpId != null ? `<a href="#" class="level-link" data-jump="${escapeHtml(String(r.jumpId))}">${escapeHtml(r.name || '—')}</a>` : escapeHtml(r.name || '—')}</span>
+      <span class="pl-name">${r.jumpId != null ? `<a href="#" class="level-link" data-jump="${escapeHtml(String(r.jumpId))}">${escapeHtml(r.name || '—')}</a>` : escapeHtml(r.name || '—')}${nameExtras}</span>
       <span class="pl-cell">${r.difficulty ? `<span class="pl-diff" style="--c:${PL_DIFFS[r.difficulty] || '#555'}">${escapeHtml(r.difficulty)}</span>` : '—'}</span>
       ${cell('Tier', r.tier != null ? fmtTier(r.tier) : '', r.tier != null ? fmtTier(r.tier) : '')}
       ${cell('AREDL placement', escapeHtml(r.placement), r.placement)}
@@ -3216,16 +3242,30 @@ function renderPersonal() {
       ${cell('Days since', escapeHtml(dayText), dayText, ' dim')}
       ${cell('Level ID', escapeHtml(String(r.id || '')), String(r.id || ''), ' dim')}
       <span class="pl-actions-cell">
-        ${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}
-        <button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>
+        ${plActionButtons(e, r)}
       </span>
     </div>`;
   };
   // Sorted by AREDL placement, each level gets a small heading: its name, and how many runs it has
   const runsByLevel = new Map();
-  progress.forEach(x => { const k = plLevelKey(x); runsByLevel.set(k, [...(runsByLevel.get(k) || []), x.e]); });
+  allRuns.forEach(x => { const k = plLevelKey(x); runsByLevel.set(k, [...(runsByLevel.get(k) || []), x.e]); });
+  // the runs moved into a level: they open under its 100% row, as a submission opens (no difficulty, tier or points: the level has them)
+  const runsPanel = (x) => {
+    const key = plLevelKey(x), list = (nestedByKey.get(key) || []).slice().sort(byRunOrder);
+    if (!list.length) return '';
+    const items = list.map(({ e, r }) => `<div class="pl-run-row">
+        <b class="pl-run-pct">${plRunText(e)}</b>
+        <span class="pl-run-bar" style="--from:${plStartOf(e) ?? 0}%;--pct:${Number(e.percent)}%"><i></i></span>
+        <span class="pl-run-cell">${e.attempts != null ? Number(e.attempts).toLocaleString() : '—'}</span>
+        <span class="pl-run-cell">${e.date ? plFmtDate(e.date) : '—'}</span>
+        <span class="pl-run-actions">${plActionButtons(e, r)}</span>
+      </div>`).join('');
+    return `<div class="collapse pl-runs-collapse${plOpenRuns.has(key) ? ' open' : ''}"><div class="collapse-inner"><div class="pl-runs-body">
+      <div class="pl-runs-head"><span class="pl-runs-title">Runs in this level</span><span>Attempts</span><span>Date</span><span class="pl-run-actions">${list.length > 1 ? `<button type="button" class="btn btn-ghost small-btn" data-pl-move-out-all="${escapeHtml(key)}" data-tip="Show all of this level’s runs in the Runs list again">Move all out</button>` : ''}</span></div>${items}</div></div></div>`;
+  };
+  const rowWithRuns = (x, inProgress) => rowHtml(x, inProgress) + (inProgress ? '' : runsPanel(x));
   const withSubheads = (rows, inProgress, sortMode) => {
-    if (sortMode !== 'placement') return rows.map(x => rowHtml(x, inProgress)).join('');
+    if (sortMode !== 'placement') return rows.map(x => rowWithRuns(x, inProgress)).join('');
     let last = null;
     return rows.map(x => {
       const key = plLevelKey(x);
@@ -3239,7 +3279,7 @@ function renderPersonal() {
           : `<span class="pl-sub-runs none" title="${logged.length ? 'These runs don\'t contain every % yet' : 'No runs logged for this level'}">None</span>`;
         sub = `<div class="pl-subhead"><b>${escapeHtml(x.r.name || '—')}</b>${x.r.placement ? `<span class="pl-sub-pos">${escapeHtml(x.r.placement)}</span>` : ''}${badge}</div>`;
       }
-      return sub + rowHtml(x, inProgress);
+      return sub + rowWithRuns(x, inProgress);
     }).join('');
   };
   const head = (first, inProgress) => `<div class="pl-row pl-head">${[first, 'Level', 'Difficulty', 'Tier', 'AREDL', 'Points', 'Attempts', inProgress ? null : 'Completions', 'Date', 'Physics', 'Version', 'Days since', 'ID', ''].filter(t => t !== null).map(t => `<span>${t}</span>`).join('')}</div>`;
@@ -3248,6 +3288,7 @@ function renderPersonal() {
   const wrap = $('#plProgressWrap');
   wrap.hidden = !progress.length;
   $('#plProgressCount').textContent = `(${progress.length})`;
+  $('#plMoveAllIn').hidden = !progress.some(x => doneKeys.has(plLevelKey(x))); // only while some run could still go into its level
   $('#plProgress').innerHTML = progress.length ? head('Run', true) + withSubheads(progress, true, appSettings.plProgressSort) : '';
 }
 
@@ -3604,6 +3645,11 @@ async function plSave() {
     date: plInput('Date').value || '',
     video: plInput('Video').value.trim(),
   };
+  // a level has one 100% run: more completions of it are counted in Completions
+  if (!plIsRun(run)) {
+    const key = plLevelKey({ e: entry, r: plResolve(entry) });
+    if (personalList.some(x => x.id !== entry.id && (x.mode || 'classic') === plMode && plIsDone(x) && plLevelKey({ e: x, r: plResolve(x) }) === key)) { showToast('This level already has a 100% run. Edit it, or raise its Completions.'); return; }
+  }
   const i = personalList.findIndex(x => x.id === entry.id);
   if (i >= 0) personalList[i] = entry; else personalList.push(entry);
   // remember the last physics / version typed, as the starting point for the next entry
@@ -3631,6 +3677,11 @@ function plCsv() {
 $('#plAddBtn').addEventListener('click', async () => { await loadPersonal(); plOpen(null); });
 $('#plCopyBtn').addEventListener('click', () => { if (!plEntries().length) { showToast('Nothing to copy yet'); return; } copyText(plCsv(), 'List as CSV'); });
 $('#plSort').addEventListener('change', () => { setSetting('plSort', $('#plSort').value); renderPersonal(); });
+$('#plMoveAllIn').addEventListener('click', () => {
+  const doneKeys = new Set(plSorted().map(plLevelKey)), rows = plProgressRows().filter(x => !x.e.inLevel && doneKeys.has(plLevelKey(x)));
+  rows.forEach(x => plOpenRuns.add(plLevelKey(x)));
+  plMoveRuns(rows.map(x => x.e.id), true);
+});
 $('#plProgressSort').addEventListener('change', () => { setSetting('plProgressSort', $('#plProgressSort').value); renderPersonal(); });
 $('#plModalClose').addEventListener('click', plClose);
 $('#plCancel').addEventListener('click', plClose);
@@ -3671,6 +3722,15 @@ $('#plDelete').addEventListener('click', async () => {
 //  - click a stat to copy it; the figure itself briefly reads "Copied"
 function plBindTable(el) {
   el.addEventListener('click', (e) => {
+    const idsOf = (key, nested) => plProgressRows().filter(x => plLevelKey(x) === key && (x.e.inLevel === true) === nested).map(x => x.e.id);
+    const mv = e.target.closest('[data-pl-move-out], [data-pl-move-out-all]');
+    if (mv) {
+      if (mv.dataset.plMoveOut) plMoveRuns([mv.dataset.plMoveOut], false);
+      else if (mv.dataset.plMoveOutAll) plMoveRuns(idsOf(mv.dataset.plMoveOutAll, true), false);
+      return;
+    }
+    const tog = e.target.closest('.pl-row[data-pl-toggle]');
+    if (tog && !e.target.closest('a, button, .copyable')) { plToggleRuns(tog); return; }
     const editBtn = e.target.closest('button[data-pl-edit]');
     if (editBtn) {
       const entry = personalList.find(x => x.id === editBtn.dataset.plEdit);
@@ -3687,6 +3747,14 @@ function plBindTable(el) {
     setTimeout(() => { cellEl.innerHTML = original; cellEl.classList.remove('copied'); cellEl._copying = false; }, 900);
   });
 }
+// the 100% row of a level with runs opens and closes, like a submission
+function plToggleRuns(row) {
+  const key = row.dataset.plToggle, open = !plOpenRuns.has(key);
+  if (open) plOpenRuns.add(key); else plOpenRuns.delete(key);
+  row.classList.toggle('open', open); row.setAttribute('aria-expanded', open ? 'true' : 'false');
+  const panel = row.nextElementSibling; if (panel && panel.classList.contains('pl-runs-collapse')) panel.classList.toggle('open', open);
+}
+$('#plTable').addEventListener('keydown', (e) => { const row = e.target.closest && e.target.closest('.pl-row[data-pl-toggle]'); if (row && e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); plToggleRuns(row); } });
 plBindTable($('#plTable'));
 plBindTable($('#plProgress'));
 
@@ -4039,17 +4107,12 @@ document.addEventListener('click', (e) => {
   const btn = e.target.closest('[data-song-menu]');
   if (btn) { e.preventDefault(); openSongMenu(btn); }
 });
-// the song ID in a level's Song box (single level and multi-select): the other levels with that song, and a button to copy the ID
+// the “more” button beside the song ID in a level's Song box (single level and multi-select): the song menu (other levels with that song, and nongs)
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-song-id]');
   if (!b) return;
   e.preventDefault();
   if (window.fx && fx.openSongLevels) fx.openSongLevels(b.dataset.songId, b.dataset.songLevel || null);
-});
-document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const b = e.target.closest && e.target.closest('[data-song-id]');
-  if (b) { e.preventDefault(); b.click(); }
 });
 // "Load name" in a level's Song box
 document.addEventListener('click', async (e) => {
@@ -4791,7 +4854,7 @@ function songHtmlOfLevel(level) {
   // not looked up yet: a button right here loads the name (it also fills in everywhere else the song shows)
   const loadBtn = !known && appSettings.showSongNames !== false ? `<button type="button" class="song-load" data-song-load="${escapeHtml(level.song)}" title="Look up this song’s name">Load name</button>` : '';
   // the number and its link stay on the first line; the name goes under them, at most two lines, the whole of it in the tooltip
-  return `<span class="song-main"><span class="song-id" role="button" tabindex="0" data-song-id="${escapeHtml(level.song)}" data-song-level="${escapeHtml(level.level_id ?? '')}" data-tip="Other levels with this song">${escapeHtml(level.song)}</span> <a class="song-link" href="https://www.newgrounds.com/audio/listen/${level.song}" target="_blank" rel="noopener" title="Open on Newgrounds">↗</a></span>${known ? `<span class="song-known song-line" data-tip="${escapeHtml(known)}">${escapeHtml(known)}</span>` : (loadBtn ? `<span class="song-line">${loadBtn}</span>` : '')}`;
+  return `<span class="song-main"><span class="song-id">${escapeHtml(level.song)}</span> <a class="song-link" href="https://www.newgrounds.com/audio/listen/${level.song}" target="_blank" rel="noopener" title="Open on Newgrounds">↗</a> <button type="button" class="song-more" data-song-id="${escapeHtml(level.song)}" data-song-level="${escapeHtml(level.level_id ?? '')}" data-tip="Other levels with the same song, and nongs." aria-label="More: other levels with the same song, and nongs" aria-haspopup="dialog">more</button></span>${known ? `<span class="song-known song-line" data-tip="${escapeHtml(known)}">${escapeHtml(known)}</span>` : (loadBtn ? `<span class="song-line">${loadBtn}</span>` : '')}`;
 }
 function levelIdHtmlFor(level, multi = false) {
   const id = level.level_id == null ? '—' : `<span class="copyable" data-copy="${escapeHtml(level.level_id)}" data-copy-label="Level ID" title="Click to copy">${escapeHtml(level.level_id)}</span>`;

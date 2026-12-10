@@ -48,7 +48,6 @@ const SPEC = {
   adaptiveTint:    { label: 'Adaptive tint strength',  check: int(0, 100) },
   adaptiveMethod:  { label: 'Adaptive colour method',  check: oneOf('gamma', 'vivid') },
   radius:          { label: 'Corner roundness',        check: int(4, 28) },
-  uiScale:         { label: 'Interface size',          check: int(70, 160) },
   themeAuto:       { label: 'Match the system theme',  check: bool },
   density:         { label: 'Density',                 check: oneOf('comfortable', 'compact') },
   reduceMotion:    { label: 'Reduce motion',           check: bool },
@@ -79,8 +78,13 @@ const SPEC = {
   dateDp:          { label: 'Date precision',          check: int(0, 2) },
   showRaw:         { label: 'Raw API responses',       check: bool },
   showSongNames:   { label: 'Show song names',         check: bool },
+  gdTamper:        { label: 'Geometry Dash file changes', check: oneOf('off', 'safe', 'risky') },
   gdDetails:       { label: 'GD level details',        check: bool },
   levelPreview:    { label: 'Level previews on hover', check: bool },
+  hardwareAcceleration: { label: 'Hardware acceleration', check: bool }, // applied the next time the app starts
+  syncSaveMins:    { label: 'Google Drive save interval',  check: oneOf(0, 1, 2, 5, 10, 15, 30, 60) },
+  syncCheckMins:   { label: 'Google Drive check interval', check: oneOf(0, 1, 2, 5, 10, 15, 30, 60) },
+  syncLinked:      { label: 'Google Drive check follows save', check: bool },
   gdExtended:      { label: 'Extended level info',     check: bool },
   levelCache:      { label: 'Keep level data',         check: bool },
   levelCacheDays:  { label: 'Level data lifetime',     check: oneOf(0, 1, 7, 30) },
@@ -109,7 +113,6 @@ const SPEC = {
   recapCard:       { label: 'Recap card options',      check: cardCheck('recap') },
   paletteKey:      { label: 'Command palette key',     check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) }, // Mod = Ctrl on Windows, Cmd on a Mac
   // the top bar
-  navTop:          { label: 'Tabs in the top bar',     check: bool,                     platforms: TOP_BAR_PLATFORMS, why: 'the top bar is only available on Windows and Mac' },
   navMenu:         { label: 'Menu button for extra tabs', check: bool },
   tbShowIcon:      { label: 'Title bar icon',          check: bool },
   tbShowStatus:    { label: 'Title bar “logged in” text', check: bool },
@@ -140,7 +143,7 @@ const label = (k) => (SPEC[k] ? SPEC[k].label : k);
 // The parts of an export, what each one is made of, and how its entries are cleaned
 // ---------------------------------------------------------------------------
 const SECTIONS = [
-  { id: 'settings',      label: 'Settings',              noun: ['setting', 'settings'],       about: 'theme, backdrop, shader, top bar, videos and so on' },
+  { id: 'settings',      label: 'Settings',              noun: ['setting', 'settings'],       about: 'every setting (theme, backdrop, videos and so on) except the interface size and whether the tabs are in the top bar' },
   { id: 'favourites',    label: 'Favourites',            noun: ['level', 'levels'],           about: 'your favourited levels' },
   { id: 'lists',         label: 'Custom lists',          noun: ['list', 'lists'],             about: 'your own named lists of levels' },
   { id: 'following',     label: 'Followed levels',       noun: ['level', 'levels'],           about: 'the levels you follow, and the update notices they produced' },
@@ -265,6 +268,8 @@ function buildExport(src, { platform, appVersion, sections = SECTION_IDS }) {
       const v = SPEC[k].check(src.settings[k]);
       if (v !== undefined) doc.settings[k] = v;
     }
+    const bg = src.settings && cleanBackdropFile(src.settings.bgCustomFile); // a small custom backdrop file travels along, as it does in the Google Drive save
+    if (bg) doc.settings.bgCustomFile = bg;
   }
   if (want.has('favourites')) doc.data.favourites = cleanList('favourites', src.favourites).items;
   if (want.has('lists')) doc.data.lists = cleanList('lists', src.customLists).items;
@@ -324,6 +329,7 @@ function planImport(doc, { platform }) {
   // settings
   const apply = {}, skipped = [];
   for (const [k, raw] of Object.entries(isObj(doc.settings) ? doc.settings : {})) {
+    if (k === 'bgCustomFile') { const bg = cleanBackdropFile(raw); if (bg) apply.bgCustomFile = bg; else skipped.push({ key: k, label: 'Custom backdrop file', reason: "the file isn't one this version can use" }); continue; }
     const spec = Object.prototype.hasOwnProperty.call(SPEC, k) ? SPEC[k] : null;
     if (!spec) { unknown++; continue; }  // not a setting this version knows (a newer or older app's)
     if (spec.platforms && !spec.platforms.includes(platform)) { skipped.push({ key: k, label: spec.label, reason: spec.why || `not available on ${platform}` }); continue; }

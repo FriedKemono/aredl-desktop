@@ -150,6 +150,29 @@
       body: '<b>Find Video</b> searches YouTube for the level and plays the first video that works, in the level’s own player. The <b>magnifier</b> opens this menu: the text in the box is added after the level’s name as the search (<b>gd</b> by default). <b>Search</b> uses it, <b>Save</b> keeps it and searches, and clicking a saved suffix searches straight away. <b>Popout</b> moves the playing video to the corner player.',
     },
     {
+      id: 'songmenu',
+      tab: 'list',
+      needsLevels: true,
+      noScroll: true,
+      when: () => (state.levels || []).some(l => Number(l.song) >= 1 && Number(l.song) <= 9999999),
+      // the real song menu opens (the “more” button beside a song ID does the same): the song of the level that is open, or the first level that has one
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        if (state.selectedId == null && state.filtered && state.filtered[0] && typeof selectLevel === 'function') selectLevel(state.filtered[0]);
+        const usable = (l) => l && Number(l.song) >= 1 && Number(l.song) <= 9999999;
+        const open = state.selectedId != null ? (state.levels || []).find(l => l.id === state.selectedId) : null;
+        const l = usable(open) ? open : (state.levels || []).find(usable);
+        if (l && typeof fx !== 'undefined' && fx.openSongLevels) fx.openSongLevels(l.song, l.level_id);
+        await waitFor(() => q('.fx-modal.songmenu') || q('.fx-modal'), 4000);
+        await sleep(250);
+      },
+      after: () => { if (typeof fx !== 'undefined' && fx.closeModal) fx.closeModal(); },
+      target: () => q('.fx-modal.songmenu') || q('.fx-modal'),
+      side: 'bottom',
+      title: 'The song menu',
+      body: 'The <b>more</b> button beside a song’s ID, in the level info, opens this menu. On the left are the other levels that use the song; on the right are its <b>nongs</b>, which can be saved as a file or, depending on <b>Geometry Dash file changes</b> in Settings, put in the game. <b>Open Geometry Dash</b> starts the game, and the <b>i</b> explains every button.',
+    },
+    {
       id: 'rightclick',
       tab: 'list',
       needsLevels: true,
@@ -284,6 +307,13 @@
       title: 'Difficulty examples',
       body: 'The eye beside a level’s difficulty opens the list of difficulties. Click one to see example levels of its tiers.',
     },
+    'level-runs': {
+      tab: 'personal',
+      target: () => q('#plMoveAllIn:not([hidden])') || q('#plTable .pl-row.has-runs') || q('#plTable .pl-row:not(.pl-head)') || q('#plTable'),
+      side: 'bottom',
+      title: 'Runs inside a level',
+      body: 'A level with a 100% run can hold its runs. <b>Move all in</b>, in the Runs heading, puts every run whose level has a 100% row there; click the level’s row to open them, and <b>Move all out</b> brings them back.',
+    },
     'level-preview': {
       tab: 'settings',
       target: '#previewCard',
@@ -297,6 +327,30 @@
       side: 'bottom',
       title: 'Settings groups',
       body: 'Each button opens a category of settings and goes to it. The search box finds a single setting.',
+    },
+    'gd-folder': {
+      tab: 'settings',
+      target: ['#gdFolderCard', '#gdFolderInfo'],
+      side: 'left',
+      title: 'Geometry Dash folder',
+      body: 'The app finds Geometry Dash’s song folder by itself. <b>Geometry Dash file changes</b> sets how much it may change there (Off, Safe or Risky) and describes the risk of each; <b>Undo last change</b> reverses the latest one. The <b>more</b> button beside a song ID opens its nongs.',
+    },
+    'song-menu': {
+      tab: 'list',
+      needsLevels: true,
+      when: () => (state.levels || []).some(l => Number(l.song) >= 1 && Number(l.song) <= 9999999),
+      // the real song menu opens (the “more” button beside a song ID does the same), so its “i” button is what gets highlighted
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        const l = (state.levels || []).find(x => Number(x.song) >= 1 && Number(x.song) <= 9999999);
+        if (l && typeof fx !== 'undefined' && fx.openSongLevels) fx.openSongLevels(l.song, l.level_id);
+        await waitFor(() => q('.fx-modal .fx-info'), 4000);
+      },
+      target: () => q('.fx-modal .fx-info') || q('.fx-modal'),
+      side: 'bottom',
+      title: 'Nongs in the song menu',
+      body: 'The <b>more</b> button beside a song ID lists its nongs. The <b>i</b> in the corner explains the buttons: <b>Download</b> (arrow) saves a file, and depending on <b>Geometry Dash file changes</b> there are <b>Download to GD</b>, <b>Select</b> and <b>Delete</b>. What Jukebox has selected updates every 2 seconds.',
+      after: () => { if (typeof fx !== 'undefined' && fx.closeModal) fx.closeModal(); },
     },
     'pl-stats': {
       tab: 'personal',

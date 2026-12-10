@@ -15,6 +15,8 @@
   const mouse = { x: 240, y: 200 };
   document.addEventListener('mousemove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
   const ICON_X = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
+  const ICON_DL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9M6.5 9.5L10 13l3.5-3.5M4 16.5h12"/></svg>';
+  const ICON_INFO = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.6"/><circle cx="10" cy="6.4" r=".5" fill="currentColor"/></svg>';
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const num = (v) => { const n = Number(v); return v === '' || v == null || !Number.isFinite(n) ? null : n; };
   async function bothLevels() { try { await Promise.all(MODES.map(m => ensureLevels(m))); } catch { /* use what is loaded */ } }
@@ -935,7 +937,8 @@
   // info(x): the small text after a level's name in the detail; rank(x): what the levels are ordered by (the hardest first by default)
   const infoDate = (x) => (x.date ? fmtD(x.date) : '—'), infoTier = (x) => (x.tier != null ? `tier ${fmtTier(x.tier)}` : '—');
   const infoWhen = (x) => `${infoDate(x)} · ${infoTier(x)}`, infoAtt = (x) => (x.attempts != null ? `${sFmt(x.attempts)} attempts` : '—'), infoPts = (x) => (x.points != null ? `${sFmt(x.points, 1)} pts` : '—');
-  function columns(items, { fmt = (v) => v.toLocaleString(), xTitle = '', yTitle = '', info = infoWhen, rank = (x) => (x.tier == null ? -1 : x.tier) } = {}) { // items: [{label, value, rows?, tip}]
+  function columns(items, opts = {}) { // items: [{label, value, rows?, sub?, tip}]; sub: the item's own columns (a year's months), shown in place of its levels
+    const { fmt = (v) => v.toLocaleString(), xTitle = '', yTitle = '', info = infoWhen, rank = (x) => (x.tier == null ? -1 : x.tier) } = opts;
     const sc = niceScale(Math.max(...items.map(i => i.value), 0)), chart = el('div', 'fx-chart' + (items.length > 18 ? ' dense' : ''));
     if (yTitle) chart.appendChild(el('div', 'fx-chart-ytitle', yTitle));
     const y = el('div', 'fx-chart-y'), plot = el('div', 'fx-chart-plot'), xs = el('div', 'fx-chart-x'), detail = el('div', 'fx-detail'), slots = [];
@@ -954,13 +957,18 @@
       const brace = el('div', 'fx-detail-brace');
       brace.innerHTML = `<svg viewBox="0 0 ${W.toFixed(0)} 16" preserveAspectRatio="none" aria-hidden="true"><path d="M0.75,16 C0.75,10 6,9 14,9 L${t - 16},9 C${t - 7},9 ${t - 5},3 ${t},0.75 C${t + 5},3 ${t + 7},9 ${t + 16},9 L${W - 14},9 C${W - 6},9 ${W - 0.75},10 ${W - 0.75},16"/></svg>`;
       const panel = el('div', 'fx-detail-panel'), head = el('div', 'fx-detail-head');
-      head.appendChild(el('strong', null, `${it.label}: ${plural(rows.length, 'level')}${xTitle ? ` · ${xTitle.toLowerCase()}` : ''}`));
+      head.appendChild(el('strong', null, it.sub ? `${it.label}: ${plural(rows.length, 'level')} · by month` : `${it.label}: ${plural(rows.length, 'level')}${xTitle ? ` · ${xTitle.toLowerCase()}` : ''}`));
       const acts = el('div', 'fx-stat-actions'), copy = el('button', 'btn btn-ghost small-btn', 'Copy'); copy.type = 'button';
+      if (it.sub) copy.hidden = true; // the months have their own Copy
       copy.addEventListener('click', () => copyText(rows.map(x => `${sName(x)} — ${info(x)}`).join('\n'), `${rows.length} levels`));
       const close = el('button', 'fx-x'); close.type = 'button'; close.setAttribute('aria-label', 'Close');
       close.innerHTML = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
       close.addEventListener('click', () => { open = -1; mark(); draw(); });
       acts.append(copy, close); head.appendChild(acts);
+      if (it.sub) { // a year opens a chart of its months; a month opens its levels
+        acts.replaceChildren(close);
+        panel.append(head, columns(it.sub, { ...opts, xTitle: 'Month' })); detail.append(brace, panel); detail.hidden = false; return;
+      }
       const list = el('div', 'fx-detail-list');
       rows.slice(0, 150).forEach(x => { const r = el('div', 'fx-detail-row'); r.append(lvlLink(x), el('span', 'dim', info(x))); list.appendChild(r); });
       panel.append(head, list); if (rows.length > 150) panel.appendChild(el('div', 'fx-note small', `The first 150 of ${rows.length} are shown.`));
@@ -1038,7 +1046,7 @@
   // one value per year, per month of a year, per day of a month: whichever the chosen period calls for
   function periodSeries(d, val) {
     const mk = (label, rows) => ({ label, rows, value: sSum(rows.map(val)) });
-    if (statsYear === 'all') return { unit: 'year', items: d.years.map(y => mk(String(y), d.dated.filter(x => x.date.getFullYear() === y))) };
+    if (statsYear === 'all') return { unit: 'year', items: d.years.map(y => { const inY = d.dated.filter(x => x.date.getFullYear() === y); return { ...mk(String(y), inY), sub: MONTHS.map((m, i) => mk(m, inY.filter(x => x.date.getMonth() === i))) }; }) };
     if (statsMonth === 'all') return { unit: 'month', items: MONTHS.map((m, i) => mk(m, d.dated.filter(x => x.date.getMonth() === i))) };
     const n = new Date(Number(statsYear), Number(statsMonth) + 1, 0).getDate();
     return { unit: 'day', items: Array.from({ length: n }, (_, i) => mk(String(i + 1), d.dated.filter(x => x.date.getDate() === i + 1))) };
@@ -1497,10 +1505,14 @@
     MODES.forEach(m => levelsOf(m).forEach(l => { if (String(l.song) === String(songId) && String(l.level_id) !== String(thisLevelId)) n++; }));
     return n;
   };
-  // Clicking a song ID: the other levels that use the song (both lists), a button to copy the ID, and one to filter the list by it
+  // The “more” button beside a song ID: the other levels that use the song (both lists), a button to copy the ID and one to filter the list by it,
+  // and beside them the nongs Song File Hub lists for the song (each can be saved to a file or put in Geometry Dash's song folder)
   fx.openSongLevels = async function (songId, thisLevelId) {
-    const id = String(songId);
-    const m = openModal({ title: 'Song ' + id });
+    const id = String(songId), idNum = Number(id), levelNum = Number(thisLevelId);
+    const nongsOk = Number.isInteger(idNum) && idNum >= 1 && idNum <= 9999999; // library and built-in songs have no nongs to look up
+    const m = openModal({ title: 'Song ' + id, wide: true });
+    m.overlay.classList.add('center'); // the song menu sits in the middle of the window
+    if (nongsOk) m.box.classList.add('xwide', 'songmenu');
     const name = songLabelOf(Number(id));
     const head = el('div', 'fx-row');
     head.appendChild(el('span', 'fx-count', name ? `♪ ${name}` : `Song ID ${id}`));
@@ -1508,15 +1520,19 @@
     copy.addEventListener('click', () => copyText(id, 'Song ID'));
     head.appendChild(copy);
     m.body.appendChild(head);
-    const box = el('div', 'fx-note', 'Loading the lists…'); m.body.appendChild(box);
+    const cols = el('div', 'fx-songcols' + (nongsOk ? '' : ' single')), left = el('div', 'fx-songcol'), right = el('div', 'fx-songcol');
+    cols.appendChild(left); if (nongsOk) cols.appendChild(right);
+    m.body.appendChild(cols);
+    if (nongsOk) fillNongs(m, right, idNum, Number.isInteger(levelNum) && levelNum > 0 ? levelNum : null);
+    const box = el('div', 'fx-note', 'Loading the lists…'); left.appendChild(box);
     await bothLevels();
     if (!m.overlay.isConnected) return;
     const rows = [];
     MODES.forEach(md => levelsOf(md).forEach(l => { if (String(l.song) === id && String(l.level_id) !== String(thisLevelId)) rows.push({ l, md }); }));
     rows.sort((a, b) => (a.l.position ?? 1e9) - (b.l.position ?? 1e9) || (a.md < b.md ? -1 : 1));
     box.remove();
-    if (!rows.length) { m.body.appendChild(el('div', 'fx-note', 'No other level on the lists uses this song.')); return; }
-    m.body.appendChild(el('div', 'fx-count', `${plural(rows.length, 'other level')} with this song`));
+    if (!rows.length) { left.appendChild(el('div', 'fx-note', 'No other level on the lists uses this song.')); return; }
+    left.appendChild(el('div', 'fx-count', `${plural(rows.length, 'other level')} with this song`));
     const list = el('div', 'fx-list');
     rows.forEach(({ l, md }) => {
       const r = el('button', 'fx-listrow'); r.type = 'button'; r.style.cursor = 'pointer'; r.style.textAlign = 'left'; r.style.color = 'inherit'; r.style.font = 'inherit';
@@ -1526,12 +1542,233 @@
       r.addEventListener('click', () => { m.close(); jumpToLevel(l.level_id, md); });
       list.appendChild(r);
     });
-    m.body.appendChild(list);
+    left.appendChild(list);
     const foot = el('div', 'fx-row');
     const show = el('button', 'btn btn-ghost small-btn', 'Show them in the Demon List'); show.type = 'button';
     show.addEventListener('click', () => { m.close(); fx.showSongLevels(Number(id)); });
-    foot.appendChild(show); m.body.appendChild(foot);
+    foot.appendChild(show); left.appendChild(foot);
   };
+  // The nong list of the song menu, laid out like Jukebox's: the selected song first, "Stored nongs" (the original and what Jukebox already
+  // has), then "Download nongs". The original song is a row of its own. A button that cannot be used is greyed out with the reason on hover.
+  async function fillNongs(m, col, songId, levelId) {
+    const api = window.aredl;
+    const bar = el('div', 'fx-nongbar'), q = el('input', 'fx-input');
+    q.type = 'search'; q.placeholder = 'Search nongs…'; q.setAttribute('aria-label', 'Search nongs');
+    const openBtn = el('button', 'btn btn-ghost small-btn', 'Open Geometry Dash'), undoBtn = el('button', 'btn btn-ghost small-btn', 'Undo last change');
+    openBtn.type = 'button'; undoBtn.type = 'button';
+    bar.append(q, openBtn, undoBtn);
+    const jbLine = el('div', 'fx-note fx-warn'), listBox = el('div', 'fx-nonglist');
+    jbLine.hidden = true;
+    col.append(bar, jbLine, listBox);
+    listBox.appendChild(el('div', 'fx-note', 'Loading…'));
+    // the little “i” in the menu's top corner explains the buttons (it opens a popup over the menu, like the confirmations)
+    const head = m.box.querySelector('.fx-head'), closeX = head && head.querySelector('.fx-x');
+    if (closeX) {
+      const infoBtn = el('button', 'fx-info'); infoBtn.type = 'button'; infoBtn.innerHTML = ICON_INFO;
+      infoBtn.setAttribute('aria-label', 'How Jukebox works here'); infoBtn.dataset.tip = 'How Jukebox works here';
+      head.insertBefore(infoBtn, closeX);
+      infoBtn.addEventListener('click', () => { if (!m.box.querySelector('.fx-pop')) showInfo(); });
+    }
+    // A confirmation that sits over this menu without closing it
+    const ask = ({ title, body, ok, single }) => new Promise((resolve) => {
+      const pop = el('div', 'fx-pop'), card = el('div', 'fx-pop-card' + (single ? ' info' : ''));
+      card.appendChild(el('strong', 'fx-pop-title', title));
+      card.appendChild(typeof body === 'string' ? el('p', 'fx-pop-body', body) : body);
+      const row = el('div', 'fx-row'), cancel = el('button', 'btn btn-ghost small-btn', 'Cancel'), go = el('button', 'btn small-btn', ok);
+      cancel.type = 'button'; go.type = 'button';
+      if (single) row.append(go); else row.append(cancel, go);
+      card.appendChild(row); pop.appendChild(card);
+      const done = (v) => { document.removeEventListener('keydown', onKey, true); pop.remove(); resolve(v); };
+      const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); ev.preventDefault(); done(false); } };
+      document.addEventListener('keydown', onKey, true);
+      cancel.addEventListener('click', () => done(false)); go.addEventListener('click', () => done(single ? false : true));
+      pop.addEventListener('mousedown', (ev) => { if (ev.target === pop) done(false); });
+      m.box.appendChild(pop); go.focus();
+    });
+    // What the “i” button shows
+    const showInfo = () => {
+      const wrap = el('div', 'fx-pop-scroll');
+      wrap.appendChild(el('p', 'fx-pop-body', 'Jukebox is a Geometry Dash mod that keeps its own copy of every nong and plays the one selected for each song. This menu reads Jukebox’s files again every 2 seconds, so a nong picked in the game shows as Selected here while the menu is open.'));
+      const list = el('ul', 'fx-pop-list');
+      [
+        ['Download', 'The arrow saves the nong as a file wherever it is chosen. It works in every mode, also while the game is running.'],
+        ['Download to GD', 'Shown when Geometry Dash file changes (Settings › Sync & songs) is Safe or Risky, and hidden when it is Off. Safe saves the nong as the song’s .mp3 in the game folder, after backing up the file that was there. Risky adds the nong to Jukebox and selects it; without Jukebox it works like Safe. A nong Jukebox already has shows Select instead.'],
+        ['Select', 'Risky only. Makes Jukebox play the original song or a nong it already has.'],
+        ['Delete', 'Risky only. Removes a nong from Jukebox for this song and deletes its file unless another song uses it. If it was the selected one, the original song is selected again.'],
+        ['Undo last change', 'Puts the files back the way they were before the latest change. Only one backup exists, so only the latest change can be undone.'],
+        ['While Geometry Dash is running', 'The buttons that change files are greyed out, because the game has to be closed first. Download keeps working.'],
+      ].forEach(([t, d]) => { const li = el('li'); li.append(el('strong', null, t), document.createTextNode(` ${d}`)); list.appendChild(li); });
+      wrap.appendChild(list);
+      ask({ title: 'How Jukebox works here', body: wrap, ok: 'Close', single: true });
+    };
+    const noJb = { installed: false };
+    const [res0, gd0, jb0, run0] = await Promise.all([api.nongLookup(songId, levelId), api.gdStatus().catch(() => null), api.jukeboxSong(songId).catch(() => noJb), api.gdRunning().catch(() => null)]);
+    if (!m.overlay.isConnected) return;
+    let gd = gd0, jb = jb0 || noJb, running = run0;
+    const res = res0 && res0.ok ? res0 : { entries: [], total: 0, error: (res0 && res0.error) || 'The nong list could not be loaded.' };
+    const mode = () => (gd && gd.tamper) || 'off';
+    const folderOk = () => !!(gd && gd.ok);
+    const usable = () => !!(jb.installed && jb.ok && jb.songOk);
+    const riskyJb = () => mode() === 'risky' && !!jb.installed;
+    const rowBtns = [], fixedBtns = [openBtn, undoBtn];
+    let acting = false, lastSig = ''; // acting: an action is running (the 2-second check waits); lastSig: what the list was last drawn from
+    const runOff = () => (running === true ? 'Geometry Dash is running. Close it to change files.' : '');
+    const lock = (on) => [...rowBtns, ...fixedBtns].forEach(b => { b.disabled = on || b.dataset.off === '1'; b.classList.toggle('busy', on && b.dataset.busy === '1'); });
+    const offTip = 'Turned off. Choose Safe or Risky in Settings › Sync & songs › Geometry Dash file changes';
+    const gate = (btn, reason) => { if (reason) { btn.disabled = true; btn.dataset.off = '1'; btn.dataset.tip = reason; } else { delete btn.dataset.off; btn.disabled = false; } return btn; };
+    const selectReason = () => !folderOk() ? 'Set Geometry Dash’s folder in Settings › Sync & songs first' : mode() === 'off' ? offTip : mode() !== 'risky' ? 'Changing Jukebox needs Risky in Settings › Sync & songs › Geometry Dash file changes' : !usable() ? 'Jukebox’s file for this song is not usable' : '';
+
+    // Run an action with the button marked busy; the label never changes, so the button never moves
+    const busy = async (btn, fn) => { acting = true; btn.dataset.busy = '1'; lock(true); try { return await fn(); } finally { acting = false; delete btn.dataset.busy; lock(false); } };
+    const refresh = async () => {
+      [gd, jb, running] = await Promise.all([api.gdStatus().catch(() => gd), api.jukeboxSong(songId).catch(() => noJb), api.gdRunning().catch(() => null)]);
+      jb = jb || noJb; render();
+    };
+    const gdText = (name) => {
+      if (riskyJb()) return `“${name}” will be added to Jukebox and selected there for song ${songId}. The game’s own song file is not touched.${jb.hasSong ? '' : ' Jukebox has not seen this song yet, so an entry for it is created first.'} The files that change are backed up first. Geometry Dash must be closed.`;
+      let t = `Song ${songId} will be replaced by “${name}”: it is saved as ${songId}.mp3 in Geometry Dash’s folder. The file that is there now is backed up first. Geometry Dash must be closed.`;
+      if (jb.installed) t += usable() && !jb.active.isDefault ? ` Jukebox has “${jb.active.name}” selected for this song, so the game keeps playing that one until the original is selected in Jukebox.` : ' Jukebox will treat this file as the original song.';
+      return t;
+    };
+
+    // One list row. item: { name, artist, original?, key?, forLevel?, selected?, inJb?, noIndex? }
+    // A button that cannot apply to the row, or that the file-changes setting turns off, is not drawn. A button that applies but cannot be
+    // used right now (folder not set, Geometry Dash running) is greyed out with the reason as its tip.
+    function rowFor(item) {
+      const row = el('div', 'fx-listrow fx-nongrow' + (item.forLevel ? ' forlevel' : '') + (item.selected ? ' selected' : ''));
+      const label = el('div', 'fx-listname'), title = el('strong', null, item.name); title.title = item.name;
+      label.appendChild(title); if (item.artist) label.appendChild(el('span', 'dim', item.artist));
+      row.appendChild(label);
+      if (item.original) row.appendChild(el('span', 'fx-chip pick', 'Original'));
+      if (item.selected) row.appendChild(el('span', 'fx-chip pick', 'Selected'));
+      const listed = !item.original && !item.noIndex;           // the nong is on Song File Hub, so it can be downloaded
+      const ready = mode() === 'risky' && usable();              // Jukebox can be changed
+      const stored = ready && !item.original && !!item.inJb;     // already downloaded: Jukebox has it
+      const add = (btn) => { row.appendChild(btn); rowBtns.push(btn); return btn; };
+      const button = (text, tip) => { const b = el('button', 'btn btn-ghost small-btn', text); b.type = 'button'; b.dataset.tip = tip; return b; };
+
+      // Select: the original, or a nong Jukebox already has (Risky only)
+      if (ready && !item.selected && (item.original || item.inJb)) {
+        const use = button('Select', item.original ? 'Make Jukebox play the original song' : 'Make Jukebox play this nong');
+        gate(use, selectReason() || runOff());
+        use.addEventListener('click', async () => {
+          if (!await ask({ title: 'Change what Jukebox uses?', body: `Jukebox will use ${item.original ? 'the original song' : `“${item.name}”`} for song ${songId}. Jukebox’s file for this song is backed up first. Geometry Dash must be closed.`, ok: 'Select' })) return;
+          const r = await busy(use, () => api.jukeboxSelect(songId, item.original ? jb.original.id : item.key));
+          if (r.ok) { showToast(item.original ? 'Jukebox now uses the original song' : `Jukebox now uses “${item.name}”`); await refresh(); } else showToast(r.error || 'Could not change Jukebox', 4500);
+        });
+        add(use);
+      }
+      // Download to GD: not with file changes Off, and not for a nong Jukebox already has (that one has Select)
+      if (listed && mode() !== 'off' && !stored) {
+        const toGd = button('Download to GD', riskyJb() ? `Add it to Jukebox and select it for song ${songId}` : `Put it in Geometry Dash as song ${songId}`);
+        let off = '';
+        if (!folderOk()) off = 'Set Geometry Dash’s folder in Settings › Sync & songs first';
+        else if (riskyJb() && (!jb.ok || (jb.hasSong && !jb.songOk))) off = 'Jukebox’s files are not in the format this app expects, so they will not be changed. Safe mode would replace the song file instead.';
+        else off = runOff();
+        gate(toGd, off);
+        toGd.addEventListener('click', async () => {
+          if (!await ask({ title: `Replace song ${songId}?`, body: gdText(item.name), ok: 'Download to GD' })) return;
+          showToast(`Downloading “${item.name}”…`, 2500);
+          const sn = songNames.get(String(songId));
+          const r = await busy(toGd, () => api.nongDownload({ key: item.key, mode: 'gd', songId, songInfo: sn ? { name: sn.name, artist: sn.artist } : null }));
+          if (r.ok) { showToast(r.via === 'jukebox' ? `Jukebox now uses “${item.name}”` : `Song ${songId} is now “${item.name}”`, 3500); await refresh(); } else showToast(r.error || 'The download failed', 4500);
+        });
+        add(toGd);
+      }
+      // Delete: takes a downloaded nong out of Jukebox (Risky only)
+      if (stored) {
+        const del = button('Delete', 'Remove this nong from Jukebox');
+        gate(del, selectReason() || runOff());
+        del.addEventListener('click', async () => {
+          if (!await ask({ title: 'Delete this nong?', body: `“${item.name}” is removed from Jukebox for song ${songId}, and its file is deleted unless another song uses it.${item.selected ? ' It is the selected one, so Jukebox goes back to the original song.' : ''} Jukebox’s files for this song are backed up first, and Undo last change brings the nong back. Geometry Dash must be closed.`, ok: 'Delete' })) return;
+          const r = await busy(del, () => api.jukeboxDelete(songId, item.key, item.name));
+          if (r.ok) { showToast(`Deleted “${item.name}” from Jukebox`); await refresh(); } else showToast(r.error || 'Could not delete the nong', 4500);
+        });
+        add(del);
+      }
+      // Download: saves the nong as a file. An icon, always available (also while the game runs).
+      if (listed) {
+        const dl = el('button', 'btn btn-ghost small-btn nong-icon'); dl.type = 'button'; dl.innerHTML = ICON_DL;
+        dl.setAttribute('aria-label', `Download “${item.name}”`); dl.dataset.tip = 'Download this nong as a file';
+        dl.addEventListener('click', async () => {
+          const r = await busy(dl, () => api.nongDownload({ key: item.key, mode: 'file' }));
+          if (r.ok) showToast('Saved the nong'); else if (!r.canceled) showToast(r.error || 'The download failed', 4000);
+        });
+        add(dl);
+      }
+      return row;
+    }
+
+    function render() {
+      const scrolled = listBox.scrollTop;
+      listBox.replaceChildren(); rowBtns.length = 0;
+      // the buttons above the list
+      const b = gd && gd.backup;
+      gate(openBtn, running === true ? 'Geometry Dash is already running.' : '');
+      openBtn.dataset.tip = running === true ? 'Geometry Dash is already running.' : 'Start Geometry Dash';
+      gate(undoBtn, !folderOk() ? 'Set Geometry Dash’s folder in Settings › Sync & songs first' : mode() === 'off' ? offTip : !b ? 'Nothing to undo' : b.songId !== songId ? `The last change was to song ${b.songId}, so it can only be undone from that song’s menu or Settings › Sync & songs` : runOff());
+      if (b) undoBtn.dataset.tip = undoBtn.dataset.off === '1' ? undoBtn.dataset.tip : `Put the files back the way they were before “${b.label}”`;
+      // a line only when Jukebox is there but cannot be used
+      let warn = '';
+      if (jb.installed && !jb.ok) warn = `Jukebox’s folder is not the way this app expects (${(jb.problems || [])[0] || 'unknown change'}), so it is not shown and will not be changed.`;
+      else if (jb.installed && jb.hasSong && !jb.songOk) warn = `Jukebox’s file for this song is not in the format this app expects (${(jb.songProblems || [])[0] || 'unknown change'}), so it is not shown and will not be changed.`;
+      jbLine.hidden = !warn; jbLine.textContent = warn;
+
+      const needle = q.value.trim().toLowerCase(), match = (it) => !needle || `${it.name} ${it.artist || ''}`.toLowerCase().includes(needle);
+      const hostedIds = new Set(usable() ? (jb.hosted || []).filter(h => h.hasFile).map(h => h.id) : []);
+      const activeId = usable() && !jb.active.isDefault ? jb.active.id : null;
+      const o = usable() && jb.original ? jb.original : null;
+      const origItem = { original: true, name: o ? o.name : (songLabelOf(songId) || `Song ${songId}`), artist: o ? o.artist : '', selected: usable() && jb.active.isDefault };
+      const nongs = res.entries.map(e => ({ key: e.key, name: e.name, artist: e.artist, forLevel: e.forLevel, selected: e.key === activeId, inJb: hostedIds.has(e.key) }));
+      let active = null;
+      if (activeId) active = nongs.find(n => n.selected) || { key: activeId, name: jb.active.name, artist: jb.active.artist, selected: true, inJb: true, noIndex: true };
+      const section = (title, items) => { const f = items.filter(match); if (!f.length) return; listBox.appendChild(el('div', 'fx-count fx-nonghead', title)); f.forEach(it => listBox.appendChild(rowFor(it))); };
+      if (usable()) {
+        if (origItem.selected && match(origItem)) listBox.appendChild(rowFor(origItem));
+        if (active && match(active)) listBox.appendChild(rowFor(active));
+        section('Stored nongs', [...(origItem.selected ? [] : [origItem]), ...nongs.filter(n => n.inJb && !n.selected)]);
+        section('Download nongs', nongs.filter(n => !n.inJb && !n.selected));
+      } else {
+        if (match(origItem)) listBox.appendChild(rowFor(origItem));
+        section('Download nongs', nongs);
+      }
+      if (res.error) listBox.appendChild(el('div', 'fx-note', res.error));
+      else if (!res.total) listBox.appendChild(el('div', 'fx-note', 'Song File Hub lists no nong for this song.'));
+      else if (res.total > res.entries.length) listBox.appendChild(el('div', 'fx-note', `Showing the first ${res.entries.length} of ${res.total.toLocaleString()}. Search to narrow them down.`));
+      listBox.scrollTop = scrolled; // a redraw (every 2 seconds, when something changed) keeps the place in the list
+      lastSig = JSON.stringify([running, jb]);
+    }
+    q.addEventListener('input', render);
+    openBtn.addEventListener('click', async () => {
+      const r = await busy(openBtn, () => api.gdLaunch());
+      if (!r.ok) { if (!r.canceled) showToast(r.error || 'Could not start Geometry Dash', 4000); running = await api.gdRunning().catch(() => running); render(); return; }
+      showToast('Starting Geometry Dash…', 2500); running = true; render();
+      setTimeout(async () => { if (!m.overlay.isConnected) return; running = await api.gdRunning().catch(() => null); render(); }, 8000);
+    });
+    undoBtn.addEventListener('click', async () => {
+      const b = gd && gd.backup; if (!b) return;
+      if (!await ask({ title: 'Undo the last change?', body: `This puts ${b.kind === 'jukebox' ? 'Jukebox’s files' : 'the song file'} back the way ${b.kind === 'jukebox' ? 'they' : 'it'} was before “${b.label}”. Geometry Dash must be closed.`, ok: 'Undo' })) return;
+      const r = await busy(undoBtn, () => api.gdUndo());
+      if (r.ok) { showToast('The last change was undone'); await refresh(); } else showToast(r.error || 'Could not undo the change', 4500);
+    });
+    render();
+    // While the menu is open, what Jukebox has selected and whether the game is running are read again every 2 seconds, so a nong picked in the
+    // game shows up here and the buttons grey out / come back as the game opens and closes. The list is only redrawn when something changed.
+    let checking = false;
+    const check = async () => {
+      if (checking || acting || document.hidden) return;
+      checking = true;
+      try {
+        const [j, r] = await Promise.all([api.jukeboxSong(songId).catch(() => null), api.gdRunning().catch(() => null)]);
+        if (!m.overlay.isConnected || acting) return;
+        const nextJb = j || jb, nextRunning = r === null ? running : r; // a failed read keeps what was shown
+        if (JSON.stringify([nextRunning, nextJb]) === lastSig) return;
+        jb = nextJb; running = nextRunning; render();
+      } finally { checking = false; }
+    };
+    const timer = setInterval(() => { if (m.overlay.isConnected) check(); else clearInterval(timer); }, 2000);
+  }
+
   fx.showSongLevels = async function (songId) {
     const counts = MODES.map(m => ({ m, n: levelsOf(m).filter(l => String(l.song) === String(songId)).length }));
     const best = counts.find(c => c.m === tabModes.list && c.n) || counts.slice().sort((a, b) => b.n - a.n)[0];
@@ -1614,6 +1851,47 @@
     refreshInfo();
     // in the background, a few seconds after start-up, when it is switched on
     setTimeout(() => { if (appSettings.levelDlAuto === true && appSettings.levelCache !== false) startDownload(); }, 10000);
+  }
+  // Settings › Sync & songs › Geometry Dash folder: the place "Download to GD" writes to, how much the app may change there, and Jukebox.
+  const TAMPER_TEXT = {
+    off: 'Nothing in Geometry Dash’s or Jukebox’s folders is ever written, backed up or undone. Risk: none. Download (to a file you choose) and reading what Jukebox has selected still work.',
+    safe: 'Download to GD puts the nong in the game’s song folder as the song’s ID plus .mp3, replacing that one file after backing it up. Jukebox is only read. Risk: low. One file changes and Undo puts it back. If Jukebox has another nong selected for that song, the game keeps playing that one, and Jukebox will treat the new file as the original.',
+    risky: 'Works through Jukebox instead of the song file: Download to GD adds the nong to Jukebox and selects it (the game’s own song file is not touched; for a song Jukebox has not seen yet, an entry for it is created in the same format), and you can switch what Jukebox uses from the song menu. Before each change the app checks that Jukebox’s folders and that song’s file still have exactly the structure it knows, and writes nothing if an update changed it; the files are backed up first. Risk: moderate. It edits another mod’s data, so a Jukebox update that keeps the same field names but changes what they mean could not be noticed (Undo covers that). Without Jukebox this works like Safe.',
+  };
+  function wireGdFolder() {
+    const info = $('#gdFolderInfo'), detect = $('#gdDetectBtn'), pick = $('#gdPickBtn'), open = $('#gdOpenBtn');
+    const sel = $('#gdTamper'), tInfo = $('#gdTamperInfo'), jInfo = $('#gdJukeboxInfo'), bInfo = $('#gdBackupInfo'), undo = $('#gdUndoBtn');
+    if (!info) return;
+    const level = () => (['off', 'safe', 'risky'].includes(appSettings.gdTamper) ? appSettings.gdTamper : 'off');
+    sel.value = level(); tInfo.textContent = TAMPER_TEXT[level()];
+    const show = (s, note) => {
+      let t;
+      if (s.ok) t = `${s.source === 'detected' ? 'Found automatically: ' : 'In use: '}${s.dir} (${s.hasSave ? 'game save found' : 'no save file here'}, ${s.songs} downloaded ${s.songs === 1 ? 'song' : 'songs'}).`;
+      else if (s.dir) t = `${s.reason || 'This folder cannot be used.'} (${s.dir})${s.suggested ? ` Geometry Dash’s usual folder was found at ${s.suggested}; use Find automatically to switch to it.` : ''}`;
+      else t = 'Not set. Use Find automatically, or Choose folder if the songs are somewhere else. “Download to GD” in the song menu needs it.';
+      info.textContent = (note ? note + ' ' : '') + t;
+      open.disabled = !s.ok;
+      const j = s.jukebox;
+      jInfo.textContent = !s.ok ? 'Needs the Geometry Dash folder first.' : !j || !j.installed ? 'Not found in this folder. Without it the app only works with the song files.' : j.ok ? 'Found. Its folders have the structure this app expects, so what it has selected is shown in the song menu.' : `Found, but its folder is not the way this app expects (${(j.problems || [])[0] || 'unknown change'}). Nothing in it will be shown or changed.`;
+      const b = s.backup;
+      bInfo.textContent = b ? `${b.label || 'A change'} · ${b.kind === 'jukebox' ? 'Jukebox' : 'song file'}${b.songId ? ` · song ${b.songId}` : ''} · ${new Date(b.at).toLocaleString()}` : 'Nothing has been changed.';
+      undo.disabled = !b || !s.ok || level() === 'off';
+      undo.dataset.tip = level() === 'off' ? 'Turned off in the setting above' : 'Put the files back the way they were before the latest change';
+    };
+    const refresh = async (note) => { try { show(await window.aredl.gdStatus(), note); } catch { info.textContent = 'The folder could not be checked.'; } };
+    detect.addEventListener('click', async () => { const s = await window.aredl.gdDetect(); show(s, s.notFound ? 'Geometry Dash’s usual folder was not found.' : ''); });
+    pick.addEventListener('click', async () => { const s = await window.aredl.gdPick(); if (!s.canceled) show(s, s.rejected || ''); });
+    open.addEventListener('click', () => { window.aredl.gdOpenFolder(); });
+    sel.addEventListener('change', async () => { await setSetting('gdTamper', sel.value); tInfo.textContent = TAMPER_TEXT[level()]; refresh(); });
+    let armed = null;
+    undo.addEventListener('click', async () => {
+      if (!armed) { undo.textContent = 'Click again to undo'; armed = setTimeout(() => { armed = null; undo.textContent = 'Undo last change'; }, 6000); return; }
+      clearTimeout(armed); armed = null; undo.textContent = 'Undo last change';
+      const r = await window.aredl.gdUndo();
+      showToast(r.ok ? 'The last change was undone' : (r.error || 'Could not undo the change'), r.ok ? 2500 : 4500);
+      refresh();
+    });
+    refresh();
   }
   function wireSongSettings() {
     const toggle = $('#showSongNames'), bulk = $('#songBulkBtn'), stop = $('#songBulkStopBtn'), info = $('#songBulkInfo'), forget = $('#songForgetBtn');
@@ -1974,7 +2252,7 @@
     $('#plStatsBtn').addEventListener('click', () => fx.showStats());
     $('#plWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
     $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
-    wireEdelInputs(); wireSongSettings(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
+    wireEdelInputs(); wireSongSettings(); wireGdFolder(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
     await refreshSongCache(); rerenderSongViews();
     fx.renderListBar();
   }

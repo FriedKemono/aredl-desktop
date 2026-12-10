@@ -33,6 +33,7 @@ Every theme paints cards and controls with `--glass`, so the blurred level backd
 | Slider | `input[type=range]` with its value beside it (`.slider-wrap output`: monospace, 12px, accent colour, right aligned). A slider row in settings uses `.setting-line.slider-line` (label above, slider below, max 520px) |
 | Text input | every text, password and number box is a 36px pill (`.fx-input`, `.pl-input`, search boxes, the filter bar’s number boxes); `.fx-input` has an accent border and 3px `--accent-soft` ring on focus. Only a `<textarea>` keeps rounded corners (12px) |
 | Close button | `.fx-x` (28px round, 14px SVG cross) for every window, notice and clear/dismiss button (`.notif-clear`, `.status-x`, `.settings-search-clear` share its size and hover). Never a ✕ text character |
+| Info button | `.fx-info` (28px round, 17px SVG circled “i”, same hover as `.fx-x`) inserted before a window's close button; it opens a popup that explains the window (`ask()` with `single: true` in the song menu). Not a tooltip: the text is a few lines |
 | Dialog buttons | in every dialog, prompt, notice and inline form: `.btn.small-btn` for the main action first, then `.btn-ghost.small-btn` for Cancel / Later / No, left-aligned in the row (`.confirm-actions`, `.upd-actions`, `.wn-foot`, `.pl-actions`, `.fx-row`, `.transfer-btns`); a destructive extra (Delete in the Add level window) sits at the far end. `danger` is only the red confirm button of `fx.confirm`; Delete / Forget / Clear buttons elsewhere are plain ghost buttons |
 | Level tool buttons | `.title-tools` > `.icon-tool` (one pill with thin dividers; they fold away behind the arrow) built by `levelToolsHtml()` |
 | Chips / pills | `.tag` (level tags, 10.5px, fully rounded), `.filter-pill` (30px, coloured by `--c`; active = 16% of that colour), `.opt-pill` (30px) (selectable, round dot like the toggle), `.tag-pill` (tag filter, include = green, exclude = red), `.fx-listchip` (30px, like `.filter-pill`; list picker and tab pills; `.on` = accent-soft, `.add` = dashed border), `.pack-chip` (a pack a level is in, tier colour dot via `--pack-bg`), `.upd-kind` (New / Improved / Fixed label in the update notice) |
@@ -58,6 +59,7 @@ The controls above plus these make up every element of the app. A new element co
 | Empty and loading states | `.state` (13.5px `--text-dim`, 40px padding; `.error` red) for a whole view; `.fx-note` (13px) and `.fx-note.small` / `.fx-hint` (11.5px) for a line under a control or chart. Say what is missing and what fills it. |
 | Scrollbar | 10px wide, transparent track, `--border` thumb with 6px radius. Do not restyle per view. |
 | Detail panel | the brace-and-panel under a clicked chart column: `.fx-detail` (a curly brace pointing up at the column, then a `.fx-detail-panel` with the column’s title, Copy and close, and a list of level links with their values). |
+| Expandable row | a card or row that opens to show more (a submission, a personal-list level with runs): the head is clickable and says so with `.sub-chevron` (18px, `--text-dim`, turns 180° and accent when open), the body is a `.collapse` (animated 0fr → 1fr) holding a bordered `--glass` panel. Only the head toggles; links, buttons and copyable cells inside it keep their own click. |
 | Copyable value | `.fx-copy` (stats) or `.copyable` with `data-copy`: pointer cursor, accent on hover, copies on click (a link inside it still follows). |
 
 Rules that apply to every element:
@@ -67,6 +69,8 @@ Rules that apply to every element:
 3. Anything with a number or a level name can be copied or opened by a click, and says so in its tip (`data-tip`) unless it is a level link.
 4. Anything clickable is reachable by keyboard (`tabindex="0"`, Enter / Space) and has an accessible label when it is only an icon.
 5. Colours come from the tokens (`rgba(var(--ov),…)` for overlays); check the Light theme.
+
+- **List rows in windows** (`.fx-listrow`): the favourite-card look, `--glass` with an 8% accent tint; a clickable row (`button.fx-listrow`) goes to `--glass-hi` and an `--accent-soft2` border on hover; a selected row is `--accent-soft` with an `--accent` border. Never a flat `--bg2`.
 
 ## Settings
 

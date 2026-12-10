@@ -11,6 +11,7 @@ For people (and tools) working on the app. This folder is **not** part of the pa
 | [05-writing.md](05-writing.md) | Wording rules for the UI, the changelog and descriptions |
 | [06-checklist.md](06-checklist.md) | What to check before a change is delivered |
 | [07-follow-existing.md](07-follow-existing.md) | How to model new content on what the app already does, and how to settle two parts that disagree |
+| [08-nongs-jukebox-and-game-files.md](08-nongs-jukebox-and-game-files.md) | Nongs, the Song File Hub index, Jukebox's files and format, Geometry Dash's song folder, the Off/Safe/Risky setting, the one backup |
 
 Rules that apply everywhere:
 

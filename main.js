@@ -659,7 +659,7 @@ async function miscFetch(url, options, what, summarize) {
   const redirected = !!options && options.redirect === 'manual' && res.status >= 300 && res.status < 400; // a redirect that was asked to be looked at, not followed
   let detail;
   if (typeof summarize === 'function' && res.ok) { try { detail = String(summarize(await res.clone().text()) || '').slice(0, 400) || undefined; } catch { detail = undefined; } }
-  logRequest({ kind: 'misc', what, url, status: res.status, ok: res.ok || res.status === 404 || redirected, timestamp: startedAt, error: res.ok || redirected ? undefined : `HTTP ${res.status}`, detail, ...rateInfo(res) });
+  logRequest({ kind: 'misc', what, url, status: res.status, ok: res.ok || res.status === 404 || res.status === 304 || redirected, timestamp: startedAt, error: res.ok || res.status === 304 || redirected ? undefined : `HTTP ${res.status}`, detail, ...rateInfo(res) }); // (304 = a conditional request found nothing new)
   return res;
 }
 async function fetchNewgroundsSong(id) {
@@ -1074,7 +1074,10 @@ ipcMain.handle('transfer:importApply', async (_e, opts) => {
     for (const id of chosen) {
       const p = plan.sections[id];
       if (id === 'settings') {
-        saveSettings(p.apply);
+        const { bgCustomFile, ...rest } = p.apply; // the custom backdrop file is written to disk, not into the settings
+        let file = {};
+        if (bgCustomFile) { try { file = applySyncedBackdrop(bgCustomFile); } catch (err) { console.warn('Custom backdrop from the backup could not be written:', err.message); } }
+        saveSettings({ ...rest, ...file });
         done.push({ id, label: 'Settings', added: p.count, skipped: p.skipped.map(s => ({ label: s.label, reason: s.reason })), unknown: p.unknown });
       } else if (id === 'following') {
         const f = transfer.combine('following', readList(TRANSFER_FILES.following()), p.items, mode);
@@ -1482,6 +1485,223 @@ ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
   if (mainWindow && process.platform === 'win32' && mainWindow.setTitleBarOverlay) {
     mainWindow.setTitleBarOverlay({ color, symbolColor, height: barHeight() });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Nongs (Song File Hub) and Geometry Dash's song folder.
+//  - The list of nongs is one file (nong-index.js), downloaded when a song menu is opened and kept in the user data folder.
+//    When it is older than 12 hours the next song menu asks again with the saved ETag, so "nothing new" costs a tiny reply.
+//  - "Download" saves a nong wherever the person chooses. "Download to GD" puts it in the game's song folder as <songID>.mp3
+//    after saving the song that was there (gd-songs.js does the checks). Every request is written to the request log by miscFetch.
+//  - The folder is the setting `gdSongsDir` (found automatically, or chosen by hand). It is not synced: it is a path on this computer.
+// ---------------------------------------------------------------------------
+const gdSongs = require('./gd-songs');
+const nongIndex = require('./nong-index');
+const NONG_FRESH_MS = 12 * 60 * 60 * 1000, NONG_MAX_BYTES = 150 * 1024 * 1024;
+const nongFile = () => path.join(userDataDir(), 'nong-index.json');
+const nongMetaFile = () => path.join(userDataDir(), 'nong-index-meta.json');
+const gdBackupDir = () => path.join(userDataDir(), gdSongs.BACKUP_DIR_NAME);
+let nongIdx = null, nongIdxAt = 0, nongLoading = null;
+function readNongMeta() { try { const m = JSON.parse(fs.readFileSync(nongMetaFile(), 'utf8')); return m && typeof m === 'object' ? m : {}; } catch { return {}; } }
+function loadNongIndex() {
+  if (nongIdx && Date.now() - nongIdxAt < NONG_FRESH_MS) return Promise.resolve(nongIdx);
+  if (nongLoading) return nongLoading;
+  nongLoading = (async () => {
+    const haveFile = fs.existsSync(nongFile());
+    if (!nongIdx && haveFile) { try { nongIdx = nongIndex.buildIndex(JSON.parse(fs.readFileSync(nongFile(), 'utf8'))); } catch { nongIdx = null; } } // a saved copy is usable at once (and offline)
+    const meta = readNongMeta();
+    const headers = nongIdx && meta.etag ? { 'If-None-Match': meta.etag } : {};
+    let res = null;
+    try { res = await miscFetch(nongIndex.INDEX_URL, { headers, signal: AbortSignal.timeout(120000) }, 'Song File Hub nong list'); }
+    catch (err) { if (!nongIdx) throw err; } // offline: the saved copy is used
+    if (res && res.status === 200) {
+      const text = await res.text();
+      const idx = nongIndex.buildIndex(JSON.parse(text)); // throws before anything is saved if the file is not what is expected
+      const tmp = nongFile() + '.tmp'; fs.writeFileSync(tmp, text); fs.renameSync(tmp, nongFile());
+      writeJson(nongMetaFile(), { etag: res.headers.get('etag') || null, savedAt: Date.now() });
+      nongIdx = idx;
+    } else if (res && res.status !== 304 && !nongIdx) throw new Error(`Song File Hub list: HTTP ${res.status}`);
+    nongIdxAt = Date.now();
+    return nongIdx;
+  })().finally(() => { nongLoading = null; });
+  return nongLoading;
+}
+const jukebox = require('./jukebox');
+const TAMPER_MODES = ['off', 'safe', 'risky'];
+const tamperMode = () => { const m = loadSettings().gdTamper; return TAMPER_MODES.includes(m) ? m : 'off'; }; // "Off" until the person turns it on
+const backupInfo = () => gdSongs.snapshotInfo(gdBackupDir());
+const gdFolderInfo = () => {
+  const saved = typeof loadSettings().gdSongsDir === 'string' ? loadSettings().gdSongsDir : '';
+  let dir = saved, source = 'saved', check = saved ? gdSongs.inspectFolder(saved) : null;
+  const extra = () => ({ tamper: tamperMode(), backup: backupInfo() });
+  if (!check || !check.ok) { // nothing saved, or the saved folder is gone: look in the known place
+    const found = gdSongs.detectFolder();
+    if (found && !saved) { saveSettings({ gdSongsDir: found }); dir = found; source = 'detected'; check = gdSongs.inspectFolder(found); }
+    else if (found) return { dir: saved, ok: false, reason: check ? check.reason : '', suggested: found, ...extra() };
+  }
+  const ok = !!(check && check.ok), jb = ok ? jukebox.inspect(dir) : { installed: false, ok: false, problems: [] };
+  return { dir: dir || '', ok, source, hasSave: !!(check && check.hasSave), songs: check ? check.songs : 0, reason: check && !check.ok ? check.reason : '', jukebox: { installed: jb.installed, ok: jb.ok, problems: jb.problems }, ...extra() };
+};
+ipcMain.handle('gd:status', async () => gdFolderInfo());
+ipcMain.handle('gd:detect', async () => {
+  const found = gdSongs.detectFolder();
+  if (!found) return { ...gdFolderInfo(), notFound: true };
+  saveSettings({ gdSongsDir: found });
+  return gdFolderInfo();
+});
+ipcMain.handle('gd:pick', async () => {
+  const start = loadSettings().gdSongsDir || gdSongs.candidateFolders()[0] || app.getPath('home');
+  const r = await dialog.showOpenDialog(mainWindow, { title: 'Choose Geometry Dash’s folder', defaultPath: start, properties: ['openDirectory'] });
+  if (r.canceled || !r.filePaths[0]) return { ...gdFolderInfo(), canceled: true };
+  const check = gdSongs.inspectFolder(r.filePaths[0]);
+  if (!check.ok) return { ...gdFolderInfo(), rejected: check.reason };
+  saveSettings({ gdSongsDir: r.filePaths[0] });
+  return gdFolderInfo();
+});
+ipcMain.handle('gd:openFolder', async () => { const i = gdFolderInfo(); if (i.ok) shell.openPath(i.dir); return i.ok; });
+// Is Geometry Dash running? true / false / null (unknown). And: start it, but only when it is not already running.
+// It is started the way it is installed here (gdSongs.findGame): through Steam when Steam has it, otherwise its program is started
+// directly. When the program cannot be found, the person chooses it once (setting gdProgram, a path on this computer: not synced).
+const GD_STEAM_URL = `steam://rungameid/${gdSongs.STEAM_APP_ID}`; // Steam's launch address for Geometry Dash
+function startGameProgram(file) {
+  return new Promise((resolve) => {
+    if (process.platform === 'darwin') { // an .app is opened by the system
+      shell.openPath(file).then((err) => resolve(err ? { ok: false, error: 'Could not start Geometry Dash.' } : { ok: true, via: 'program' }), () => resolve({ ok: false, error: 'Could not start Geometry Dash.' }));
+      return;
+    }
+    try {
+      // started from its own folder (the game looks for its files there), apart from this app, so closing the app does not close the game
+      const child = require('child_process').spawn(file, [], { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
+      child.once('error', () => resolve({ ok: false, error: 'Could not start Geometry Dash.' }));
+      child.once('spawn', () => { child.unref(); resolve({ ok: true, via: 'program' }); });
+    } catch { resolve({ ok: false, error: 'Could not start Geometry Dash.' }); }
+  });
+}
+ipcMain.handle('gd:running', async () => gdSongs.gameRunning());
+ipcMain.handle('gd:launch', async () => {
+  try {
+    if (await gdSongs.gameRunning() === true) return { ok: false, error: 'Geometry Dash is already running.' };
+    const saved = typeof loadSettings().gdProgram === 'string' ? loadSettings().gdProgram : '';
+    let found = await gdSongs.findGame({ saved });
+    if (!found) { // nowhere it is usually installed: ask once, and remember the answer
+      const mac = process.platform === 'darwin', name = gdSongs.GAME_PROGRAM_NAME[process.platform] || 'Geometry Dash';
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: `Choose Geometry Dash’s program (${name})`,
+        properties: ['openFile'],
+        filters: [mac ? { name: 'Geometry Dash', extensions: ['app'] } : { name: 'Geometry Dash', extensions: ['exe'] }],
+      });
+      if (r.canceled || !r.filePaths[0]) return { ok: false, canceled: true, error: 'Choose Geometry Dash’s program to start it.' };
+      if (!gdSongs.isGameProgram(r.filePaths[0])) return { ok: false, error: `That is not Geometry Dash’s program. It is called ${name}.` };
+      saveSettings({ gdProgram: r.filePaths[0] });
+      found = { via: 'program', path: r.filePaths[0] };
+    }
+    if (found.via === 'steam') { await shell.openExternal(GD_STEAM_URL); return { ok: true, via: 'steam' }; }
+    return await startGameProgram(found.path);
+  } catch { return { ok: false, error: 'Could not start Geometry Dash.' }; }
+});
+// Reading Jukebox is allowed at every level. { installed, ok, problems, hasSong, songOk, songProblems, original, active, hosted }
+ipcMain.handle('jukebox:song', async (_e, songId) => {
+  try {
+    const i = gdFolderInfo();
+    if (!i.ok) return { installed: false };
+    const j = jukebox.inspect(i.dir);
+    if (!j.installed) return { installed: false };
+    const r = jukebox.readSong(i.dir, songId);
+    return { installed: true, ok: j.ok, problems: j.problems, hasSong: r.exists, songOk: r.ok, songProblems: r.problems, ...(r.ok ? jukebox.summarize(i.dir, r.data) : {}) };
+  } catch (err) { return { installed: false, error: err.message }; }
+});
+// Puts the files back the way they were before the latest change this app made.
+ipcMain.handle('gd:undo', async () => {
+  try {
+    if (tamperMode() === 'off') return { ok: false, error: 'Changes to Geometry Dash files are turned off in Settings.' };
+    const i = gdFolderInfo();
+    if (!i.ok) return { ok: false, error: i.reason || 'Geometry Dash’s folder is not set.' };
+    if (await gdSongs.gameRunning() === true) return { ok: false, error: 'Close Geometry Dash first, then try again.' };
+    return { ok: true, ...gdSongs.restoreSnapshot({ backupDir: gdBackupDir(), roots: [i.dir] }) };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+// Risky only: choose which entry Jukebox uses for a song (the original, or a nong it already has).
+ipcMain.handle('jukebox:select', async (_e, songId, uniqueId) => {
+  try {
+    if (tamperMode() !== 'risky') return { ok: false, error: 'Changing Jukebox needs “Risky” in Settings › Geometry Dash file changes.' };
+    if (typeof uniqueId !== 'string' || uniqueId.length > 100) return { ok: false, error: 'Invalid request.' };
+    const i = gdFolderInfo();
+    if (!i.ok) return { ok: false, error: i.reason || 'Geometry Dash’s folder is not set.' };
+    if (await gdSongs.gameRunning() === true) return { ok: false, error: 'Close Geometry Dash first, then try again.' };
+    jukebox.selectEntry({ gdDir: i.dir, songId, uniqueId, backupDir: gdBackupDir(), label: 'Changed the selected song in Jukebox' });
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+// Risky only: remove a nong Jukebox already has for a song (its entry, and its file when no other song uses it).
+ipcMain.handle('jukebox:delete', async (_e, songId, uniqueId, name) => {
+  try {
+    if (tamperMode() !== 'risky') return { ok: false, error: 'Deleting from Jukebox needs “Risky” in Settings › Geometry Dash file changes.' };
+    if (typeof uniqueId !== 'string' || uniqueId.length > 100) return { ok: false, error: 'Invalid request.' };
+    const i = gdFolderInfo();
+    if (!i.ok) return { ok: false, error: i.reason || 'Geometry Dash’s folder is not set.' };
+    if (await gdSongs.gameRunning() === true) return { ok: false, error: 'Close Geometry Dash first, then try again.' };
+    const label = `Deleted “${String(typeof name === 'string' ? name : '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, 120) || 'a nong'}” from Jukebox`;
+    return { ok: true, ...jukebox.removeNong({ gdDir: i.dir, songId, uniqueId, backupDir: gdBackupDir(), label }) };
+  } catch (err) { return { ok: false, error: err.message }; }
+});
+ipcMain.handle('nong:lookup', async (_e, songId, levelId) => {
+  try {
+    const sid = Number.isInteger(songId) ? songId : null, lid = Number.isInteger(levelId) ? levelId : null;
+    if (sid == null && lid == null) return { ok: false, error: 'No song.' };
+    const idx = await loadNongIndex();
+    return { ok: true, ...nongIndex.lookup(idx, sid, lid), updated: idx.updated, indexCount: idx.count };
+  } catch (err) { return { ok: false, error: err.message || 'Could not load the nong list.' }; }
+});
+// mode 'file': save wherever the person picks. mode 'gd': into the game's song folder as <songId>.mp3.
+ipcMain.handle('nong:download', async (_e, req) => {
+  let tmp = null;
+  try {
+    const { key, mode } = req || {}, songId = req && req.songId;
+    if (typeof key !== 'string' || key.length > 100 || (mode !== 'file' && mode !== 'gd')) return { ok: false, error: 'Invalid request.' };
+    const idx = await loadNongIndex(), entry = idx.byKey.get(key);
+    if (!entry || !nongIndex.isDownloadUrl(entry.url)) return { ok: false, error: 'That nong is not in the list any more.' };
+    let dest = null, gd = null;
+    let viaJukebox = false;
+    if (mode === 'gd') {
+      const level = tamperMode();
+      if (level === 'off') return { ok: false, error: 'Changes to Geometry Dash files are turned off. Choose Safe or Risky in Settings › Sync & songs.' };
+      if (!gdSongs.isSongId(songId)) return { ok: false, error: 'This song is not one the game downloads from Newgrounds, so it cannot be replaced.' };
+      gd = gdFolderInfo();
+      if (!gd.ok) return { ok: false, error: gd.reason || 'Set Geometry Dash’s folder in Settings first.' };
+      if (await gdSongs.gameRunning() === true) return { ok: false, error: 'Close Geometry Dash first, then try again.' };
+      viaJukebox = level === 'risky' && !!(gd.jukebox && gd.jukebox.installed); // Risky with Jukebox: go through Jukebox, never around it
+      if (viaJukebox) { const j = jukebox.inspect(gd.dir), r = jukebox.readSong(gd.dir, songId); if (!j.ok || (r.exists && !r.ok)) return { ok: false, error: !j.ok ? `Jukebox’s folder is not the way this app expects (${j.problems[0]}), so nothing was changed.` : `Jukebox’s file for this song is not the way this app expects (${r.problems[0]}), so nothing was changed.` }; } // a song Jukebox has not seen yet is fine: its entry is made below
+    } else {
+      const base = gdSongs.safeFileName(`${entry.artist ? entry.artist + ' - ' : ''}${entry.name}`);
+      const r = await dialog.showSaveDialog(mainWindow, { title: 'Save nong', defaultPath: path.join(app.getPath('downloads'), `${base}.mp3`), filters: [{ name: 'Audio', extensions: ['mp3', 'ogg', 'wav', 'flac', 'm4a'] }, { name: 'All files', extensions: ['*'] }] });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      dest = r.filePath;
+    }
+    const res = await miscFetch(entry.url, { signal: AbortSignal.timeout(180000) }, `Song File Hub nong download (${mode === 'gd' ? 'to Geometry Dash' : 'to a file'})`);
+    if (!res.ok) return { ok: false, error: `Song File Hub answered HTTP ${res.status}.` };
+    const len = Number(res.headers.get('content-length'));
+    if (Number.isFinite(len) && len > NONG_MAX_BYTES) return { ok: false, error: 'The file is larger than 150 MB, so it was not downloaded.' };
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (!buf.length || buf.length > NONG_MAX_BYTES) return { ok: false, error: 'The download was empty or too large.' };
+    const kind = gdSongs.audioKind(buf);
+    if (!kind) return { ok: false, error: 'Song File Hub did not send an audio file, so nothing was saved.' };
+    if (mode === 'file') {
+      if (kind !== 'mp3' && /\.mp3$/i.test(dest)) dest = dest.replace(/\.mp3$/i, `.${kind}`);
+      fs.writeFileSync(dest, buf);
+      return { ok: true, path: dest, kind };
+    }
+    if (kind !== 'mp3') return { ok: false, error: `This nong is a .${kind} file. Geometry Dash only reads Newgrounds songs as mp3, so it was not put in the game folder. Use Download instead.` };
+    tmp = path.join(app.getPath('temp'), `aredl-nong-${Date.now()}.mp3`);
+    fs.writeFileSync(tmp, buf);
+    const label = `${entry.artist ? entry.artist + ' - ' : ''}${entry.name}`;
+    if (viaJukebox) {
+      jukebox.installNong({ gdDir: gd.dir, songId, nong: { key, name: entry.name, artist: entry.artist, url: entry.url, offset: entry.offset, indexId: idx.id }, srcFile: tmp, backupDir: gdBackupDir(), label, create: { name: req.songInfo && req.songInfo.name, artist: req.songInfo && req.songInfo.artist } });
+      return { ok: true, via: 'jukebox', kind };
+    }
+    const out = gdSongs.installSong({ dir: gd.dir, id: songId, srcFile: tmp, backupDir: gdBackupDir(), label });
+    return { ok: true, via: 'file', replaced: out.replaced, target: out.target, kind };
+  } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
+  finally { if (tmp) { try { fs.unlinkSync(tmp); } catch { /* already gone */ } } }
 });
 
 // ---------------------------------------------------------------------------

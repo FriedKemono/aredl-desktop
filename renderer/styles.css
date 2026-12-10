@@ -2422,13 +2422,21 @@ body.mac-titlebar.fullscreen .titlebar-inner{padding-left:14px;} /* the window b
    Extra features: palette, picker, what-if, stats, saved filters, lists
    ===================================================================== */
 .fx-overlay{position:fixed;inset:0;z-index:10010;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding:9vh 18px 18px;overflow:auto;}
-.fx-modal{width:min(520px,100%);box-sizing:border-box;background:var(--bg2,#14141a);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.6);color:var(--text);display:flex;flex-direction:column;max-height:82vh;}
+.fx-modal{position:relative;width:min(520px,100%);box-sizing:border-box;background:var(--bg2,#14141a);border:1px solid var(--border);border-radius:var(--radius);box-shadow:0 24px 70px rgba(0,0,0,.6);color:var(--text);display:flex;flex-direction:column;max-height:82vh;}
 .fx-modal.wide{width:min(720px,100%);}
+.fx-modal.xwide{width:min(1060px,100%);}
+/* a window that sits in the middle of the screen (the song menu) */
+.fx-overlay.center{padding:18px;}
+.fx-overlay.center .fx-modal{margin:auto;}
 .fx-head{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 18px 10px;border-bottom:1px solid var(--border);}
 .fx-head strong{font-size:15px;font-weight:700;}
-.fx-x{width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text-dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none;}
-.fx-x:hover{background:var(--glass-hi);color:var(--text);}
+.fx-x,.fx-info{width:28px;height:28px;padding:0;border:0;border-radius:50%;background:transparent;color:var(--text-dim);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;flex:none;}
+.fx-x:hover,.fx-info:hover{background:var(--glass-hi);color:var(--text);}
 .fx-x svg{width:14px;height:14px;}
+/* the “i” in a window's top corner: sits beside the close button */
+.fx-info svg{width:17px;height:17px;}
+.fx-head .fx-info{margin-left:auto;}
+.fx-head .fx-info + .fx-x{margin-left:-6px;}
 .fx-body{padding:14px 18px 18px;overflow:auto;display:flex;flex-direction:column;gap:12px;}
 .fx-label{font-size:12px;font-weight:600;color:var(--text-dim);}
 .fx-input,.fx-select,.fx-textarea{box-sizing:border-box;background:var(--panel);border:1px solid var(--border);border-radius:999px;color:var(--text);font-family:var(--font);font-size:13px;padding:8px 12px;outline:none;}
@@ -2692,7 +2700,50 @@ body.glassy .fx-modal,body.glassy .fx-toast,body.glassy .fx-sugg{background-colo
 .page-bg video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;}
 /* the list of picture overwrites */
 .fx-list{display:flex;flex-direction:column;gap:6px;margin-top:10px;max-height:min(52vh,420px);overflow:auto;}
-.fx-listrow{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--bg2);}
+.fx-listrow{display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 8%,transparent),transparent 60%),var(--glass);transition:border-color .12s,background-color .12s;}
+button.fx-listrow:hover,button.fx-listrow:focus-visible{border-color:var(--accent-soft2);background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 14%,transparent),transparent 60%),var(--glass-hi);outline:none;}
+.fx-songcols{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr);gap:20px;align-items:start;}
+.fx-songcols.single{grid-template-columns:minmax(0,1fr);}
+.fx-songcol{display:flex;flex-direction:column;gap:10px;min-width:0;}
+.fx-nongbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+.fx-nongbar .fx-input{flex:1 1 160px;min-width:0;width:auto;}
+.fx-nonglist{display:flex;flex-direction:column;gap:6px;max-height:min(58vh,470px);overflow:auto;}
+.fx-nonghead{margin-top:10px;}
+.fx-nongrow .btn.busy{opacity:.6;cursor:progress;}
+/* the Download button of a nong row is an icon */
+.fx-nongrow .btn.nong-icon{width:30px;padding:0;display:inline-flex;align-items:center;justify-content:center;}
+.fx-nongrow .btn.nong-icon svg{width:15px;height:15px;}
+.fx-nongbar .btn.busy{opacity:.6;cursor:progress;}
+.fx-pop{position:absolute;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;padding:18px;background:rgba(0,0,0,.5);border-radius:inherit;}
+.fx-pop-card{max-width:440px;display:flex;flex-direction:column;gap:12px;padding:18px;border:1px solid var(--border);border-radius:var(--radius);background:var(--bg2,#14141a);box-shadow:0 18px 50px rgba(0,0,0,.55);}
+.fx-pop-title{font-size:15px;}
+.fx-pop-body{margin:0;font-size:13px;line-height:1.5;color:var(--text-dim);}
+/* the “i” popup: wider, scrolls when the window is short */
+.fx-pop-card.info{max-width:520px;max-height:100%;box-sizing:border-box;}
+.fx-pop-scroll{display:flex;flex-direction:column;gap:10px;overflow:auto;min-height:0;}
+.fx-pop-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:13px;line-height:1.5;color:var(--text-dim);}
+.fx-pop-list strong{color:var(--text);font-weight:700;}
+.fx-nongrow.forlevel{box-shadow:inset 0 0 0 1px var(--accent);background:linear-gradient(160deg,color-mix(in srgb,var(--accent) 16%,transparent),transparent 70%),var(--glass);}
+.fx-nongrow.selected{border-color:var(--accent);background:var(--accent-soft);}
+.fx-warn{padding:8px 10px;border:1px solid var(--border);border-radius:10px;background:var(--glass);color:var(--text);}
+.fx-warn[hidden]{display:none;}
+.fx-nongrow .fx-chip{cursor:default;flex:none;}
+.fx-nongrow .btn{flex:none;}
+.fx-nongrow .fx-listname span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+/* the song menu has a fixed height, so it does not move or change size while its lists load; both lists scroll inside it */
+.fx-modal.songmenu{height:min(84vh,740px);max-height:none;}
+.fx-modal.songmenu .fx-body{flex:1 1 auto;min-height:0;overflow:hidden;}
+.fx-modal.songmenu .fx-songcols{flex:1 1 auto;min-height:0;align-items:stretch;grid-template-rows:minmax(0,1fr);}
+.fx-modal.songmenu .fx-songcol{min-height:0;}
+.fx-modal.songmenu .fx-list{flex:0 1 auto;min-height:0;max-height:none;margin-top:0;}
+.fx-modal.songmenu .fx-nonglist{flex:1 1 auto;min-height:0;max-height:none;}
+@media (max-width:820px){
+  .fx-songcols{grid-template-columns:minmax(0,1fr);}
+  .fx-modal.songmenu .fx-body{overflow:auto;}
+  .fx-modal.songmenu .fx-songcols{flex:none;grid-template-rows:none;}
+  .fx-modal.songmenu .fx-list{max-height:min(32vh,260px);}
+  .fx-modal.songmenu .fx-nonglist{flex:none;max-height:min(40vh,360px);}
+}
 .fx-listname{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px;}
 .fx-listname strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 
@@ -2806,8 +2857,9 @@ body.lite .sel-pop{animation:none;box-shadow:none;}
 @media (prefers-reduced-motion:reduce){.sel-pop{animation:none;}}
 
 /* ---- the song ID in a level's Song box opens the other levels with that song ---- */
-.song-id{cursor:pointer;border-radius:4px;transition:color .12s;}
-.song-id:hover,.song-id:focus-visible{color:var(--accent);}
+/* the “more” button beside the song ID opens the song menu: same pill as “Load name”, one size whatever the size of the ID */
+.song-more{border:1px solid var(--border);background:var(--glass);color:var(--text-dim);border-radius:999px;padding:1px 9px;font:600 11px var(--font);line-height:1.5;cursor:pointer;vertical-align:middle;transition:color .12s,border-color .12s,background-color .12s;}
+.song-more:hover,.song-more:focus-visible{border-color:var(--accent-soft2);color:var(--accent);background:var(--glass-hi);outline:none;}
 
 .submission-body > .section-label:first-child{margin-top:4px;}
 .submission-body > .section-label:has(+ .sub-details){margin:8px 0 6px;}
@@ -3159,3 +3211,25 @@ body.tools-anim:not(.tools-collapsed) .title-tools.end .tools-items{animation:to
 .fx-detail-row{display:flex;align-items:baseline;justify-content:space-between;gap:12px;padding:4px 2px;font-size:12.5px;border-top:1px solid var(--border);}
 .fx-detail-row>a{min-width:0;overflow-wrap:anywhere;}
 .fx-detail-row .dim{flex:none;white-space:nowrap;}
+
+/* ---- Runs inside a level: the 100% row opens like a submission ---- */
+.pl-row.has-runs{cursor:pointer;}
+.pl-row.has-runs.open{border-color:var(--accent-soft2);}
+.pl-name .sub-chevron{margin-left:auto;}
+.pl-row.open .sub-chevron{transform:rotate(180deg);color:var(--accent);}
+.pl-section-tools{display:flex;align-items:center;gap:10px;}
+.pl-section-tools #plMoveAllIn[hidden]{display:none;}
+.pl-runs-collapse{margin-top:-8px;} /* cancels the table gap above it, so a closed level takes no extra space */
+.pl-runs-body{margin:6px 0 0;padding:4px 20px 6px;border:1px solid var(--border);border-radius:var(--radius);background:rgba(var(--ov),.03);}
+.pl-runs-head,.pl-run-row{display:grid;grid-template-columns:92px minmax(220px,1fr) 156px 156px 130px;align-items:center;column-gap:14px;}
+.pl-runs-head{min-height:40px;font-size:11px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:var(--text-dim);}
+.pl-runs-head > span:nth-child(2),.pl-runs-head > span:nth-child(3){text-align:center;}
+.pl-runs-head .pl-run-actions{justify-self:end;}
+.pl-runs-title{grid-column:1 / 3;color:var(--text);}
+.pl-run-row{padding:8px 0;border-top:1px solid var(--border);font-size:13px;font-weight:600;}
+.pl-run-pct{color:var(--accent);font-weight:800;font-variant-numeric:tabular-nums;white-space:nowrap;}
+.pl-run-bar{position:relative;height:8px;border-radius:999px;background:rgba(var(--ov),.08);overflow:hidden;}
+.pl-run-bar i{position:absolute;top:0;bottom:0;left:var(--from);width:calc(var(--pct) - var(--from));border-radius:999px;background:var(--accent);}
+.pl-run-cell{color:var(--text-dim);font-variant-numeric:tabular-nums;white-space:nowrap;text-align:center;}
+.pl-run-actions{display:flex;align-items:center;justify-content:flex-end;gap:6px;}
+.pl-run-actions .icon-tool{width:28px;height:28px;}

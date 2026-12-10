@@ -236,6 +236,8 @@
       <div id="plProgressWrap" hidden>
         <div class="pl-section-bar">
           <div class="pl-section-title">Runs <span class="dim-count" id="plProgressCount"></span></div>
+          <div class="pl-section-tools">
+          <button type="button" class="btn btn-ghost small-btn" id="plMoveAllIn" hidden data-tip="Show every run whose level has a 100% row inside that row instead of in this list">Move all in</button>
           <select id="plProgressSort">
             <option value="run">Sort: Run size</option>
             <option value="furthest">Sort: Furthest %</option>
@@ -245,6 +247,7 @@
             <option value="recent">Sort: Most recent</option>
             <option value="name">Sort: Name</option>
           </select>
+          </div>
         </div>
         <div class="pl-scroll"><div class="pl-table" id="plProgress"></div></div>
       </div>
@@ -455,7 +458,7 @@
             <div class="slider-wrap"><input type="range" id="radiusSlider" min="4" max="28" step="1" data-suffix="px" data-default="14"><output id="radiusOut"></output></div>
           </div>
           <div class="setting-line">
-            <div class="setting-label"><strong>Interface size</strong><small>How large everything in the window is. Ctrl or Cmd with + and − does the same, and 0 sets it back to 100%.</small></div>
+            <div class="setting-label"><strong>Interface size</strong><small>How large everything in the window is. Ctrl or Cmd with + and − does the same, and 0 sets it back to 100%. It is not part of backups or the Google Drive save, since it depends on the screen.</small></div>
             <div class="slider-wrap"><input type="range" id="uiScaleSlider" min="70" max="160" step="5" data-suffix="%" data-default="100"><output id="uiScaleOut"></output></div>
           </div>
           <div class="setting-line">
@@ -645,7 +648,7 @@
         <h3>Navigation</h3>
         <div class="setting-lines">
           <div class="setting-line" id="navTopWrap" hidden>
-            <div class="setting-label"><strong>Tabs in the top bar</strong><small>Moves the tabs out of the side bar and into the title bar.</small></div>
+            <div class="setting-label"><strong>Tabs in the top bar</strong><small>Moves the tabs out of the side bar and into the title bar. This choice is not part of backups or the Google Drive save.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="navTopToggle"> Show in top bar</label>
           </div>
           <div class="setting-line">
@@ -780,7 +783,7 @@
         <h3>Display problems</h3>
         <div class="setting-lines">
           <div class="setting-line">
-            <div class="setting-label"><strong>Hardware acceleration</strong><small>Turn it off if the window ever turns grey or blank. The app restarts when this changes. It stays on this computer.</small></div>
+            <div class="setting-label"><strong>Hardware acceleration</strong><small>Turn it off if the window ever turns grey or blank. The app restarts when this changes. It is part of backups and the Google Drive save, and applies the next time the app starts on another computer.</small></div>
             <label class="checkbox-wrap"><input type="checkbox" id="hwAccel"> Hardware acceleration</label>
           </div>
           <div class="setting-line">
@@ -954,6 +957,37 @@
           </div>
         </div>
       </div>
+      <div class="settings-card wide" id="gdFolderCard">
+        <h3>Geometry Dash folder</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Song folder</strong><small id="gdFolderInfo">Checking…</small></div>
+            <div class="transfer-btns">
+              <button class="btn btn-ghost small-btn" id="gdDetectBtn">Find automatically</button>
+              <button class="btn btn-ghost small-btn" id="gdPickBtn">Choose folder…</button>
+              <button class="btn btn-ghost small-btn" id="gdOpenBtn" disabled>Open</button>
+            </div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Geometry Dash file changes</strong><small id="gdTamperInfo"></small></div>
+            <select id="gdTamper" aria-label="Geometry Dash file changes">
+              <option value="off">Off</option>
+              <option value="safe">Safe</option>
+              <option value="risky">Risky</option>
+            </select>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Jukebox</strong><small id="gdJukeboxInfo">Checking…</small></div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>Last change</strong><small id="gdBackupInfo">Nothing has been changed.</small></div>
+            <div class="transfer-btns"><button class="btn btn-ghost small-btn" id="gdUndoBtn" disabled>Undo last change</button></div>
+          </div>
+          <div class="setting-line">
+            <div class="setting-label"><strong>About these settings</strong><small>The folder is where “Download to GD” writes, and only a folder that holds the game’s save files or downloaded songs is accepted. Only one backup exists: before each change the files about to change are copied, replacing the backup of the change before, so Undo only reverses the latest change. The folder is not synced because it is a path on this computer; the level of file changes is.</small></div>
+          </div>
+        </div>
+      </div>
 
       <h3 class="settings-section">Advanced</h3>
       <div class="settings-card wide">
@@ -983,7 +1017,7 @@
         </div>
         <div class="settings-card">
           <h3>Other requests</h3>
-          <p class="dim">Anything else the app contacts, such as song name lookups: <span id="miscLogCount">0 this session</span>.</p>
+          <p class="dim">Anything else the app contacts, such as song name lookups and the nong list and downloads: <span id="miscLogCount">0 this session</span>.</p>
           <div id="miscLogList" class="api-log-list"></div>
         </div>
       </div>

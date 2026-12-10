@@ -9,10 +9,14 @@
 | favourites, lists, filters, following, personal list, picture overwrites … | `<store name>.json` via `getStore` / `setStore` |
 | song names | the song cache (`song:getCache`) |
 | custom backdrop | `custom-bg.<ext>` (served at `/_bg/current`, up to 500 MB) |
+| nong list (Song File Hub) | `nong-index.json` + `nong-index-meta.json` (ETag); never exported or synced |
+| the one backup before the latest change to game / Jukebox files | `gd-backup/` (`f0`, `f1`… and `info.json`); never exported or synced |
 | saved level data | `level-data-<kind>.json` (kinds: `detail`, `creators`, `history`, `packs`, `copies`, `records`, `gd`); never exported or synced |
 | sync state | `sync-state.json`; backups of anything a sync replaced: `sync-backups/` (latest 40) |
 
 ## Export / import and sync
+
+**Every setting travels** in an export file and in the Google Drive save: a new setting is added to `SPEC` in `settings-transfer.js` (rule 12). The only ones left out on purpose are the interface size (`uiScale`) and the top bar / side bar choice (`navTop`), because they depend on the screen and the computer. State that is not a preference (`tourSeen`, `lastSeenVersion`, `plLastVersion`, `perfNudgeSeen`, `rateLimitHits`, `rateLimitPeaks`, `recentLevels`, `thumbRev`) and the window position (`miniPlayer`, `overlay`) is not part of it either. A small custom backdrop file (`bgCustomFile`) travels with the settings in both.
 
 `settings-transfer.js` is the single definition of what can leave the computer:
 
@@ -74,3 +78,14 @@ One image per request; there is no bulk call. Use `cards` for banners and rows, 
 ## Songs
 
 `lookupSong(id)`: the game server (boomlings) is asked first; Newgrounds is asked only if that gave no name. The bulk lookup runs about one song per second and only when started.
+
+## Nongs and Geometry Dash's song folder
+
+The full, detailed description (file formats, what was verified and what is assumed, every rule) is in [08-nongs-jukebox-and-game-files.md](08-nongs-jukebox-and-game-files.md); read it before changing anything here. Summary:
+
+- `nong-index.js` reads the Song File Hub list (one JSON file from the Auto Nong index repository, about 10 MB, 1.7 MB on the wire). `main.js` downloads it when a song menu (click a song ID) is opened, keeps it in the user data folder, and asks again only after 12 hours, with the saved ETag (a 304 reply is logged as a normal answer). Download links are only used if they point at `api.songfilehub.com` over https, and the page never sends a link: it sends the entry key.
+- `gd-songs.js` knows the game's folder (`%LOCALAPPDATA%\GeometryDash` on Windows, `~/Library/Application Support/GeometryDash` on Mac; the songs are `<songID>.mp3` next to `CCGameManager.dat`). A folder is only accepted if it holds a save file or a song file. Only Newgrounds-range IDs (1 to 9,999,999) are replaced; only mp3 files are put in the folder (the first bytes are checked); files are written beside the target and renamed over it; nothing is written while the game is running.
+- **The one backup**: before any change to game or Jukebox files, `snapshot()` empties `gd-backup/` and copies the files about to change into it (and notes which did not exist). `restoreSnapshot()` puts them back, refusing any path outside the game / Jukebox folders. Never keep more than this one backup.
+- `jukebox.js` reads and edits Jukebox (`fleym.nongd`): `<game folder>/geode/mods/fleym.nongd/manifest/<songID>.json` (`default`, `active`, `locals`, `youtube`, `hosted[]`) and `nongs/<indexID>-<key>.mp3`. Before any write the folders and that song's file must have **exactly** the known keys and types (`validateManifest`); any new, missing or retyped field stops the write and is shown as the reason. Reading is allowed at every level. If Jukebox changes its format, update `TOP_KEYS` / `DEFAULT_KEYS` / `HOSTED_KEYS` and the test fixture together.
+- The setting `gdTamper` (`off` / `safe` / `risky`, default off) decides what may be written: Off nothing (also no undo), Safe the song's `.mp3` only, Risky works through Jukebox's manifest and nong files (add and select, select, delete) and never touches `<songID>.mp3` (a missing song file is created by `freshSong`; without Jukebox it behaves as Safe). It is in `SPEC` (synced). `gdSongsDir` is a path on this computer, so it is **not** in `SPEC` on purpose.
+- Every request goes through `miscFetch` (Settings › Other requests): the list, and each nong download.

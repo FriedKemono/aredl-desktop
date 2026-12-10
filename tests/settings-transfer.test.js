@@ -21,7 +21,6 @@ test('the new settings are synced and check their values', () => {
 test('what was measured on one computer is not synced', () => {
   assert.equal(SPEC.rateLimitHits, undefined);
   assert.equal(SPEC.rateLimitPeaks, undefined);
-  assert.equal(SPEC.hardwareAcceleration, undefined); // a graphics setting is for the computer it is on
   assert.equal(SPEC.recentLevels, undefined); // what was opened on this computer
 });
 
@@ -32,12 +31,12 @@ test('the level card options are synced, cleaned, and can be reset', () => {
   assert.equal('bad' in SPEC.levelCard.check({ bad: 1 }), false);
 });
 
-test('the other cards’ options, the interface size and the theme setting are synced and checked', () => {
+test('the other cards’ options and the theme setting are synced and checked', () => {
   for (const k of ['profileCard', 'listCard', 'recapCard']) { assert.equal(SPEC[k].check(null), null); assert.equal(SPEC[k].check(7), undefined); }
   assert.equal(SPEC.profileCard.check({ avatar: false }).avatar, false);
-  assert.equal(SPEC.uiScale.check(120), 120);
-  assert.equal(SPEC.uiScale.check(30), 70); // out of range values are brought to the nearest limit
-  assert.equal(SPEC.uiScale.check('big'), undefined);
+  assert.equal(SPEC.radius.check(40), 28); // out of range values are brought to the nearest limit
+  assert.equal(SPEC.radius.check(2), 4);
+  assert.equal(SPEC.radius.check('big'), undefined);
   assert.equal(SPEC.themeAuto.check(true), true);
 });
 
@@ -50,4 +49,26 @@ test('level data settings are portable and cleaned', () => {
   assert.equal(T.SPEC.levelCacheDays.check(5), undefined);
   assert.deepEqual(T.SPEC.levelDlKinds.check({ detail: true, records: false, bad: 'x' }), { detail: true, records: false });
   assert.deepEqual(T.SPEC.levelDlKinds.check('nope'), {});
+});
+
+test('every setting is in backups and the Drive save except the interface size and the top bar / side bar choice', () => {
+  const T = require('../settings-transfer.js');
+  assert.equal('uiScale' in T.SPEC, false);
+  assert.equal('navTop' in T.SPEC, false);
+  for (const k of ['hardwareAcceleration', 'syncSaveMins', 'syncCheckMins', 'syncLinked', 'levelPreview', 'gdDetails', 'theme', 'navLayout']) assert.ok(T.SPEC[k], `${k} is in SPEC`);
+  assert.equal(T.SPEC.syncSaveMins.check(15), 15);
+  assert.equal(T.SPEC.syncSaveMins.check(7), undefined);
+  const doc = T.buildExport({ settings: { uiScale: 120, navTop: true, theme: 'ocean', hardwareAcceleration: false } }, { platform: 'win32', appVersion: '1.3.0', sections: ['settings'] });
+  assert.deepEqual(doc.settings, { theme: 'ocean', hardwareAcceleration: false });
+});
+
+test('a small custom backdrop file travels in the backup file and comes back on import', () => {
+  const T = require('../settings-transfer.js');
+  const bg = { ext: '.png', name: 'a.png', data: Buffer.from('hello').toString('base64') };
+  const doc = T.buildExport({ settings: { bgCustomOn: true, bgCustomFile: bg } }, { platform: 'win32', appVersion: '1.3.0', sections: ['settings'] });
+  assert.deepEqual(doc.settings.bgCustomFile, bg);
+  const plan = T.planImport(JSON.parse(JSON.stringify(doc)), { platform: 'darwin' });
+  assert.deepEqual(plan.sections.settings.apply.bgCustomFile, bg);
+  const bad = T.planImport({ 'aredl-desktop-settings': 2, settings: { bgCustomFile: { ext: '.exe', data: 'AAAA' } } }, { platform: 'win32' });
+  assert.equal(bad.sections.settings.apply.bgCustomFile, undefined);
 });
