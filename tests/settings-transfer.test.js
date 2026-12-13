@@ -72,3 +72,27 @@ test('a small custom backdrop file travels in the backup file and comes back on 
   const bad = T.planImport({ 'aredl-desktop-settings': 2, settings: { bgCustomFile: { ext: '.exe', data: 'AAAA' } } }, { platform: 'win32' });
   assert.equal(bad.sections.settings.apply.bgCustomFile, undefined);
 });
+
+test('the Adaptive Glass starting level is synced, cleaned and can be cleared', () => {
+  const T = require('../settings-transfer.js');
+  const c = T.SPEC.adaptiveStartLevel.check;
+  assert.deepEqual(c({ level_id: 123, mode: 'platformer', name: 'A', vid: 'abcdefghijk', extra: 1 }), { level_id: 123, mode: 'platformer', name: 'A', vid: 'abcdefghijk' });
+  assert.equal(c(null), null);
+  assert.equal(c('x'), undefined);
+  assert.equal(c({ level_id: null }), undefined);
+  assert.equal(c({ level_id: 5, mode: 'weird', vid: '<script>' }).vid, '');
+  assert.equal(c({ level_id: 5, mode: 'weird' }).mode, 'classic');
+});
+
+test('the nong volume is a whole number from 0 to 100', () => {
+  assert.equal(SPEC.listenVolume.check(40), 40);
+  assert.equal(SPEC.listenVolume.check(140), 100);
+  assert.equal(SPEC.listenVolume.check(-5), 0);
+  assert.equal(SPEC.listenVolume.check('loud'), undefined);
+});
+
+test('hover sound settings are checked', () => {
+  assert.equal(SPEC.hoverSounds.check(true), true);
+  assert.equal(SPEC.hoverSounds.check('yes'), undefined);
+  assert.equal(SPEC.hoverSoundVolume.check(250), 100);
+});

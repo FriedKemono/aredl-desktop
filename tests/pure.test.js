@@ -209,3 +209,36 @@ test('parseGdLevel reads the creator, coins, version, dates, editor time and son
   assert.equal(Pure.formatGdVersion(22), '2.2');
   assert.equal(Pure.formatEditorTime(3700), '1h 1m');
 });
+
+test('checkSubmission builds the body of a record submission and names the first problem', () => {
+  const good = { mode: 'classic', levelId: '3f2b8c1e-5a4d-4e7f-9b21-0c6d8e1a2f34', videoUrl: ' https://www.youtube.com/watch?v=abc ', device: 'Mobile', modMenu: 'Eclipse', customId: '', rawUrl: '', notes: '' };
+  const ok = Pure.checkSubmission(good);
+  assert.equal(ok.ok, true);
+  assert.equal(ok.mode, 'classic');
+  assert.deepEqual(ok.body, { level_id: good.levelId, mobile: true, video_url: 'https://www.youtube.com/watch?v=abc', mod_menu: 'Eclipse', custom_copy_id: null, raw_url: null, user_notes: null });
+  const full = Pure.checkSubmission({ ...good, mode: 'platformer', device: 'PC', customId: '12345678', rawUrl: 'https://example.com/raw', notes: ' note ' });
+  assert.equal(full.mode, 'platformer');
+  assert.deepEqual([full.body.mobile, full.body.custom_copy_id, full.body.raw_url, full.body.user_notes], [false, 12345678, 'https://example.com/raw', 'note']);
+  // each required part, in the order of the form
+  assert.equal(Pure.checkSubmission({ ...good, mode: '' }).field, 'mode');
+  assert.equal(Pure.checkSubmission({ ...good, levelId: '' }).field, 'level');
+  assert.equal(Pure.checkSubmission({ ...good, levelId: '12345' }).field, 'level'); // the game’s ID is not the level’s internal ID
+  assert.equal(Pure.checkSubmission({ ...good, videoUrl: '' }).field, 'video');
+  assert.equal(Pure.checkSubmission({ ...good, videoUrl: 'not a link' }).field, 'video');
+  assert.equal(Pure.checkSubmission({ ...good, videoUrl: 'javascript:alert(1)' }).field, 'video');
+  assert.equal(Pure.checkSubmission({ ...good, device: '' }).field, 'device');
+  assert.equal(Pure.checkSubmission({ ...good, modMenu: '' }).field, 'modMenu');
+  assert.equal(Pure.checkSubmission({ ...good, modMenu: 'Something else' }).field, 'modMenu');
+  // the optional parts are checked only when filled in
+  assert.equal(Pure.checkSubmission({ ...good, customId: '12ab' }).field, 'customId');
+  assert.equal(Pure.checkSubmission({ ...good, customId: '0' }).field, 'customId');
+  assert.equal(Pure.checkSubmission({ ...good, customId: '2147483648' }).field, 'customId');
+  assert.equal(Pure.checkSubmission({ ...good, rawUrl: 'ftp://example.com/x' }).field, 'rawUrl');
+  assert.equal(Pure.checkSubmission({ ...good, notes: 'x'.repeat(2001) }).field, 'notes');
+  // “Other” asks for the menu’s name in the notes
+  assert.equal(Pure.checkSubmission({ ...good, modMenu: 'Other (specify in notes)' }).field, 'notes');
+  assert.equal(Pure.checkSubmission({ ...good, modMenu: 'Other (specify in notes)', notes: 'Some menu' }).ok, true);
+  assert.equal(Pure.checkSubmission(null).ok, false);
+  assert.equal(Pure.MOD_MENUS[0], 'None');
+  assert.equal(Pure.MOD_MENUS.length, 12);
+});

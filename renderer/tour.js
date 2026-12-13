@@ -307,6 +307,20 @@
       title: 'Difficulty examples',
       body: 'The eye beside a level’s difficulty opens the list of difficulties. Click one to see example levels of its tiers.',
     },
+    'adaptive-start': {
+      tab: 'settings',
+      target: '#adaptiveStartRow',
+      side: 'left',
+      title: 'Starting level',
+      body: 'Choose the level whose picture and colours Adaptive Glass starts with, until you open a level. It only applies while the Adaptive Glass theme is selected.',
+    },
+    'submit-record': {
+      tab: 'submissions',
+      target: '#submitRecordBtn',
+      side: 'bottom',
+      title: 'Submit a record',
+      body: 'This button opens the record submission form: the level, the completion link, the device and the mod menu. A moderator checks the record, and it then shows in this list.',
+    },
     'level-runs': {
       tab: 'personal',
       target: () => q('#plMoveAllIn:not([hidden])') || q('#plTable .pl-row.has-runs') || q('#plTable .pl-row:not(.pl-head)') || q('#plTable'),
@@ -349,7 +363,7 @@
       target: () => q('.fx-modal .fx-info') || q('.fx-modal'),
       side: 'bottom',
       title: 'Nongs in the song menu',
-      body: 'The <b>more</b> button beside a song ID lists its nongs. The <b>i</b> in the corner explains the buttons: <b>Download</b> (arrow) saves a file, and depending on <b>Geometry Dash file changes</b> there are <b>Download to GD</b>, <b>Select</b> and <b>Delete</b>. What Jukebox has selected updates every 2 seconds.',
+      body: 'The <b>more</b> button beside a song ID lists its nongs. The <b>i</b> in the corner explains the buttons: <b>Download</b> (arrow) saves a file, <b>Listen</b> (play) plays it, with Pause and Stop in the status bar, and deletes the temporary file afterwards, and depending on <b>Geometry Dash file changes</b> there are <b>Download to GD</b>, <b>Select</b> and <b>Delete</b>. What Jukebox has selected updates every 2 seconds.',
       after: () => { if (typeof fx !== 'undefined' && fx.closeModal) fx.closeModal(); },
     },
     'pl-stats': {
@@ -367,6 +381,21 @@
       side: 'bottom',
       title: 'Beaten, not accepted yet',
       body: 'On a favourite that is not completed, open its label menu and choose <b>! Completed</b>. It moves to the Completed group with a “!” until the list counts it as completed.',
+    },
+    'song-id-copy': {
+      tab: 'list',
+      needsLevels: true,
+      when: () => (state.levels || []).some(l => Number(l.song) > 0),
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        const l = (state.filtered || []).find(x => Number(x.song) > 0) || (state.levels || []).find(x => Number(x.song) > 0);
+        if (l && typeof selectLevel === 'function') selectLevel(l, { force: true });
+        await waitFor(() => q('#detailInner .song-id'), 3000);
+      },
+      target: () => q('#detailInner .song-id'),
+      side: 'bottom',
+      title: 'Song ID',
+      body: 'Clicking the song’s number copies it. The <b>more</b> button beside it opens the song menu.',
     },
     'level-card': {
       tab: 'list',
@@ -445,6 +474,34 @@
       side: 'left',
       title: 'Settings groups',
       body: 'The Background card is split into <b>Backdrop</b>, <b>Blur and brightness</b> and <b>Pictures</b>. Appearance and Command palette have labelled groups too.',
+    },
+    'nong-volume': {
+      tab: 'settings',
+      target: () => { const v = q('#statusDock .status-vol:not([hidden])'); return v ? v.closest('.status-chip') : (q('#statusDockToggle') && q('#statusDockToggle').closest('.setting-line')); },
+      side: 'left',
+      title: 'Volume and Back',
+      body: 'While a nong from the song menu plays, its chip in the status bar has a speaker button that opens a volume slider, and a Back button that returns to the song menu. The status bar setting is shown here.',
+    },
+    'hover-sounds': {
+      tab: 'settings',
+      target: () => { const t = q('#hoverSounds'); return t && t.closest('.setting-line'); },
+      side: 'left',
+      title: 'Hover sounds',
+      body: 'Turn this on for a soft tick when the pointer moves onto something clickable. The volume is the slider below it.',
+    },
+    'update-progress': {
+      tab: 'settings',
+      target: () => { const t = q('#statusDockToggle'); return t && t.closest('.setting-line'); },
+      side: 'left',
+      title: 'Update download',
+      body: 'While an update downloads, the status bar shows its progress, size and time left. Switch the bar off here.',
+    },
+    'corner-roundness': {
+      tab: 'settings',
+      target: () => { const t = q('#radiusSlider'); return t && t.closest('.setting-line'); },
+      side: 'left',
+      title: 'Corner roundness',
+      body: 'This slider now changes the corners of every card, box and panel in the app, including newer windows and lists.',
     },
     'status-bar': {
       tab: 'settings',

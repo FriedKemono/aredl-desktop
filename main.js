@@ -75,6 +75,7 @@ const ENDPOINTS = {
   levelHistory: (levelId, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}/history`, // confirmed by user
   levelRecords: (levelId, page, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}/records?page=${page}&per_page=100`, // confirmed endpoint; 100 per page means fewer requests (the page shows 50 at a time either way)
   submissions: (mode) => `${API_BASE}/${apiPrefix(mode)}/submissions/@me`, // confirmed by user
+  createSubmission: (mode) => `${API_BASE}/${apiPrefix(mode)}/submissions`, // POST, signed in (the form of the Submissions tab)
   submissionQueue: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/submissions/${id}/queue`, // confirmed by user
   notifications: `${API_BASE}/users/@me/notifications`, // one feed for the account, not per list
   profile: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/profile/${id}`,
@@ -233,16 +234,22 @@ function reasonFromErrorBody(text, status) {
 // how the demon list gets per-user completion data: the same /levels/
 // endpoint returns extra fields when called with auth).
 // ---------------------------------------------------------------------------
-async function apiFetch(url, { requireAuth = false } = {}) {
+async function apiFetch(url, { requireAuth = false, method = 'GET', body } = {}) {
   const headers = { Accept: 'application/json' };
   const key = loadApiKey();
   if (requireAuth && !key) throw new Error('Not signed in');
   if (key) headers.Authorization = `Bearer ${key}`;
+  const init = { headers, signal: AbortSignal.timeout(45000) }; // (a stalled connection ends with an error instead of waiting for ever)
+  if (method !== 'GET') {
+    init.method = method;
+    if (body !== undefined) { headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(body); }
+  }
+  const logMethod = method !== 'GET' ? { method } : {}; // only a request that changes something says its method in the log
 
   const startedAt = Date.now();
   let res, err;
   try {
-    res = await fetch(url, { headers, signal: AbortSignal.timeout(45000) }); // (a stalled connection ends with an error instead of waiting for ever)
+    res = await fetch(url, init);
   } catch (networkErr) {
     err = networkErr;
   }
@@ -250,15 +257,17 @@ async function apiFetch(url, { requireAuth = false } = {}) {
   if (err || !res.ok) {
     const text = res ? await res.text().catch(() => '') : '';
     const status = res ? res.status : null;
-    logRequest({ url, status, ok: false, timestamp: startedAt, error: err ? err.message : text.slice(0, 200), ...rateInfo(res) });
+    logRequest({ url, status, ok: false, timestamp: startedAt, error: err ? err.message : text.slice(0, 200), ...logMethod, ...rateInfo(res) });
     if (err) throw err;
     const e = new Error(reasonFromErrorBody(text, status));
     e.status = status;
     throw e;
   }
 
-  logRequest({ url, status: res.status, ok: true, timestamp: startedAt, ...rateInfo(res) });
-  return res.json();
+  logRequest({ url, status: res.status, ok: true, timestamp: startedAt, ...logMethod, ...rateInfo(res) });
+  if (method === 'GET') return res.json();
+  const text = await res.text().catch(() => ''); // a request that changes something may answer with nothing
+  try { return text ? JSON.parse(text) : null; } catch { return null; }
 }
 
 // ---------------------------------------------------------------------------
@@ -401,6 +410,7 @@ function startLocalServer() {
     const server = http.createServer((req, res) => {
       const urlPath = decodeURIComponent(req.url.split('?')[0]);
       if (urlPath === '/_bg/current') { serveCustomBg(req, res); return; }
+      if (urlPath.startsWith('/_preview/')) { servePreview(req, res, urlPath.slice('/_preview/'.length)); return; }
       let filePath = path.join(rendererDir, urlPath === '/' ? 'index.html' : urlPath);
       if (!filePath.startsWith(rendererDir)) { res.writeHead(403); res.end(); return; }
       fs.readFile(filePath, (err, data) => {
@@ -1652,6 +1662,74 @@ ipcMain.handle('nong:lookup', async (_e, songId, levelId) => {
     return { ok: true, ...nongIndex.lookup(idx, sid, lid), updated: idx.updated, indexCount: idx.count };
   } catch (err) { return { ok: false, error: err.message || 'Could not load the nong list.' }; }
 });
+// Downloads one nong from Song File Hub into memory (logged in Settings › Other requests as `what`). { buf, kind } or { error }.
+async function downloadNongBuffer(entry, what) {
+  const res = await miscFetch(entry.url, { signal: AbortSignal.timeout(180000) }, `Song File Hub nong download (${what})`);
+  if (!res.ok) return { error: `Song File Hub answered HTTP ${res.status}.` };
+  const len = Number(res.headers.get('content-length'));
+  if (Number.isFinite(len) && len > NONG_MAX_BYTES) return { error: 'The file is larger than 150 MB, so it was not downloaded.' };
+  const buf = Buffer.from(await res.arrayBuffer());
+  if (!buf.length || buf.length > NONG_MAX_BYTES) return { error: 'The download was empty or too large.' };
+  const kind = gdSongs.audioKind(buf);
+  if (!kind) return { error: 'Song File Hub did not send an audio file, so nothing was saved.' };
+  return { buf, kind };
+}
+
+// Listening to a nong: it is downloaded to a temporary file, played by the app itself (never through Geometry Dash or Jukebox), and the file
+// is deleted as soon as the playback stops (nong:preview-end). Every file is also removed when the app quits, and any left over from an
+// earlier run when it starts.
+const PREVIEW_PREFIX = 'aredl-preview-';
+const previews = new Map(); // id -> file: downloaded to be listened to and not deleted yet
+async function removePreviewFile(file) { // the player may still hold the file for a moment, so a failed delete is tried again
+  for (let i = 0; i < 8; i++) {
+    try { fs.unlinkSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return true; await new Promise(r => setTimeout(r, 250)); }
+  }
+  return false;
+}
+try { for (const f of fs.readdirSync(app.getPath('temp'))) if (f.startsWith(PREVIEW_PREFIX)) { try { fs.unlinkSync(path.join(app.getPath('temp'), f)); } catch { /* in use */ } } } catch { /* no temp folder to look in */ }
+app.on('will-quit', () => { for (const f of previews.values()) { try { fs.unlinkSync(f); } catch { /* already gone */ } } previews.clear(); });
+// The page is served from http://127.0.0.1, so it cannot open a file:// address: the player gets the file from the local server instead (only a file
+// downloaded for listening, by its random id; ranges are answered so the player can seek).
+const PREVIEW_TYPES = { mp3: 'audio/mpeg', ogg: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav', m4a: 'audio/mp4' };
+function servePreview(req, res, id) {
+  const file = /^[0-9a-f]{16}$/.test(id) ? previews.get(id) : null;
+  if (!file) { res.writeHead(404); res.end(); return; }
+  fs.stat(file, (err, st) => {
+    if (err || !st.isFile()) { res.writeHead(404); res.end(); return; }
+    let start = 0, end = st.size - 1, status = 200;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      if (m[1] === '') { start = Math.max(0, st.size - Number(m[2])); } else { start = Number(m[1]); if (m[2] !== '') end = Math.min(end, Number(m[2])); }
+      if (!(start <= end) || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return; }
+      status = 206;
+    }
+    const head = { 'Content-Type': PREVIEW_TYPES[path.extname(file).slice(1)] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': 'no-store' };
+    if (status === 206) head['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
+    res.writeHead(status, head);
+    const stream = fs.createReadStream(file, { start, end });
+    res.on('close', () => stream.destroy()); // lets go of the file when the player stops reading, so it can be deleted
+    stream.pipe(res);
+  });
+}
+ipcMain.handle('nong:preview', async (_e, key) => {
+  try {
+    if (typeof key !== 'string' || key.length > 100) return { ok: false, error: 'Invalid request.' };
+    const idx = await loadNongIndex(), entry = idx.byKey.get(key);
+    if (!entry || !nongIndex.isDownloadUrl(entry.url)) return { ok: false, error: 'That nong is not in the list any more.' };
+    const dl = await downloadNongBuffer(entry, 'to listen to it');
+    if (dl.error) return { ok: false, error: dl.error };
+    const id = require('crypto').randomBytes(8).toString('hex'), file = path.join(app.getPath('temp'), `${PREVIEW_PREFIX}${id}.${dl.kind}`);
+    fs.writeFileSync(file, dl.buf);
+    previews.set(id, file);
+    return { ok: true, id, url: `http://127.0.0.1:${localServerPort}/_preview/${id}` };
+  } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
+});
+ipcMain.handle('nong:preview-end', async (_e, id) => {
+  const file = typeof id === 'string' ? previews.get(id) : null;
+  if (file && await removePreviewFile(file)) previews.delete(id);
+  return { ok: true };
+});
+
 // mode 'file': save wherever the person picks. mode 'gd': into the game's song folder as <songId>.mp3.
 ipcMain.handle('nong:download', async (_e, req) => {
   let tmp = null;
@@ -1664,7 +1742,7 @@ ipcMain.handle('nong:download', async (_e, req) => {
     let viaJukebox = false;
     if (mode === 'gd') {
       const level = tamperMode();
-      if (level === 'off') return { ok: false, error: 'Changes to Geometry Dash files are turned off. Choose Safe or Risky in Settings › Sync & songs.' };
+      if (level === 'off') return { ok: false, error: 'Changes to Geometry Dash files are turned off. Choose Safe or Risky in Settings › Songs.' };
       if (!gdSongs.isSongId(songId)) return { ok: false, error: 'This song is not one the game downloads from Newgrounds, so it cannot be replaced.' };
       gd = gdFolderInfo();
       if (!gd.ok) return { ok: false, error: gd.reason || 'Set Geometry Dash’s folder in Settings first.' };
@@ -1677,14 +1755,9 @@ ipcMain.handle('nong:download', async (_e, req) => {
       if (r.canceled || !r.filePath) return { ok: false, canceled: true };
       dest = r.filePath;
     }
-    const res = await miscFetch(entry.url, { signal: AbortSignal.timeout(180000) }, `Song File Hub nong download (${mode === 'gd' ? 'to Geometry Dash' : 'to a file'})`);
-    if (!res.ok) return { ok: false, error: `Song File Hub answered HTTP ${res.status}.` };
-    const len = Number(res.headers.get('content-length'));
-    if (Number.isFinite(len) && len > NONG_MAX_BYTES) return { ok: false, error: 'The file is larger than 150 MB, so it was not downloaded.' };
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (!buf.length || buf.length > NONG_MAX_BYTES) return { ok: false, error: 'The download was empty or too large.' };
-    const kind = gdSongs.audioKind(buf);
-    if (!kind) return { ok: false, error: 'Song File Hub did not send an audio file, so nothing was saved.' };
+    const dl = await downloadNongBuffer(entry, mode === 'gd' ? 'to Geometry Dash' : 'to a file');
+    if (dl.error) return { ok: false, error: dl.error };
+    const { buf, kind } = dl;
     if (mode === 'file') {
       if (kind !== 'mp3' && /\.mp3$/i.test(dest)) dest = dest.replace(/\.mp3$/i, `.${kind}`);
       fs.writeFileSync(dest, buf);
@@ -1751,6 +1824,7 @@ async function levelCached(kind, mode, id, extra, fetcher, opts = {}) {
   const hit = store.items.get(key);
   const days = st.levelCacheDays === undefined ? 7 : Number(st.levelCacheDays);
   if (hit && !opts.force && (!opts.valid || opts.valid(hit.v)) && (!(days > 0) || Date.now() - hit.t < days * 86400000)) return hit.v;
+  if (hit && opts.force && opts.maxAgeMs && Date.now() - hit.t < opts.maxAgeMs && (!opts.valid || opts.valid(hit.v))) return hit.v; // (asked again a moment ago: no need to ask twice)
   levelNetCount++;
   try {
     const v = await fetcher();
@@ -1924,10 +1998,12 @@ ipcMain.handle('api:getCountry', async (_e, id, mode) => apiFetch(ENDPOINTS.coun
 
 ipcMain.handle('api:getProfile', async (_e, id, mode) => apiFetch(ENDPOINTS.profile(id, mode)));
 
-ipcMain.handle('api:getLevelDetail', async (_e, levelId, mode) => LEVEL_LOADERS.detail(mode, levelId));
+// `refresh` (the background update of a level that is open): ask the server again and replace the saved copy, unless it was saved less than a minute ago.
+const REFRESH_OPTS = { force: true, maxAgeMs: 60 * 1000 };
+ipcMain.handle('api:getLevelDetail', async (_e, levelId, mode, refresh) => LEVEL_LOADERS.detail(mode, levelId, refresh ? REFRESH_OPTS : undefined));
 
-ipcMain.handle('api:getLevelCreators', async (_e, levelId, mode) => LEVEL_LOADERS.creators(mode, levelId));
-ipcMain.handle('api:getLevelHistory', async (_e, levelId, mode) => LEVEL_LOADERS.history(mode, levelId));
+ipcMain.handle('api:getLevelCreators', async (_e, levelId, mode, refresh) => LEVEL_LOADERS.creators(mode, levelId, refresh ? REFRESH_OPTS : undefined));
+ipcMain.handle('api:getLevelHistory', async (_e, levelId, mode, refresh) => LEVEL_LOADERS.history(mode, levelId, refresh ? REFRESH_OPTS : undefined));
 
 // One page of records at a time - the renderer drives the paging so it can show
 // records as they arrive, stop when you leave, and load more on request.
@@ -1972,6 +2048,12 @@ ipcMain.on('log:pic', (_e, url, ok) => {
 });
 
 ipcMain.handle('api:getSubmissions', async (_e, mode) => apiFetch(ENDPOINTS.submissions(mode), { requireAuth: true }));
+// Sends a record submission. The page checks the form first; the same check runs here before anything leaves the computer.
+ipcMain.handle('api:createSubmission', async (_e, input) => {
+  const checked = Pure.checkSubmission(input);
+  if (!checked.ok) throw new Error(checked.error);
+  return apiFetch(ENDPOINTS.createSubmission(checked.mode), { requireAuth: true, method: 'POST', body: checked.body });
+});
 
 // "My profile": there's no confirmed identity endpoint. We try, in order:
 // a remembered id (manually entered, or previously resolved), then the bare
@@ -2105,15 +2187,28 @@ ipcMain.handle('update:install', (e) => {
   u.install();
   return true;
 });
-function setupMacUpdates() {
-  // electron-builder removes the "build" section from the package.json inside the packaged app, so the repository is
-  // read from "repository" (kept in the package) and only then from "build.publish" (present when run from source)
+// The update that is being downloaded, for the status bar (Windows: electron-updater's progress; Mac: mac-updater.js). null = nothing is downloading.
+// { state: 'downloading', version, percent (0..1, or null when the size is not known yet), transferred, total, bytesPerSecond }
+let updateProgress = null, updateProgressAt = 0;
+function sendUpdateProgress(p, force = false) {
+  const now = Date.now();
+  if (p && !force && updateProgress && now - updateProgressAt < 250) { updateProgress = p; return; } // (the bar does not need more than a few updates a second)
+  updateProgress = p; updateProgressAt = now;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('update:progress', p);
+}
+ipcMain.handle('update:status', (e) => (fromApp(e) ? updateProgress : null));
+// electron-builder removes the "build" section from the package.json inside the packaged app, so the repository is
+// read from "repository" (kept in the package) and only then from "build.publish" (present when run from source)
+function updateRepo() {
   const pkg = require('./package.json');
   const repoUrl = String((pkg.repository && pkg.repository.url) || pkg.repository || '');
   const fromUrl = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(repoUrl);
   const pub = (pkg.build || {}).publish || {};
-  const owner = fromUrl ? fromUrl[1] : pub.owner, repo = fromUrl ? fromUrl[2] : pub.repo;
-  macUpdater = require('./mac-updater').createMacUpdater({ app, dialog, shell, getWindow: () => mainWindow, owner, repo, offer: offerUpdate, fetchImpl: (url, options, what) => miscFetch(url, options, what || 'Checked GitHub for an update') }); // every request is listed in Settings → Other requests
+  return { owner: fromUrl ? fromUrl[1] : pub.owner, repo: fromUrl ? fromUrl[2] : pub.repo };
+}
+function setupMacUpdates() {
+  const { owner, repo } = updateRepo();
+  macUpdater = require('./mac-updater').createMacUpdater({ app, dialog, shell, getWindow: () => mainWindow, owner, repo, offer: offerUpdate, onProgress: sendUpdateProgress, fetchImpl: (url, options, what) => miscFetch(url, options, what || 'Checked GitHub for an update') }); // every request is listed in Settings → Other requests
   return macUpdater.start();
 }
 function setupAutoUpdate() {
@@ -2122,8 +2217,29 @@ function setupAutoUpdate() {
   try { ({ autoUpdater } = require('electron-updater')); } catch (err) { console.warn('Auto-update unavailable:', err && err.message); return false; }
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true; // if you ignore the prompt, it installs the next time you Quit
-  autoUpdater.on('error', (err) => console.warn('Update check failed:', err && err.message));
+  // electron-updater makes its own requests, so they are written to the request log here (Settings › Other requests) and the download is shown in the status bar
+  const { owner, repo } = updateRepo(), site = owner && repo ? `https://github.com/${owner}/${repo}` : 'https://github.com';
+  let checkStarted = 0, dlStarted = 0;
+  autoUpdater.on('checking-for-update', () => { checkStarted = Date.now(); });
+  autoUpdater.on('update-not-available', () => { logRequest({ kind: 'misc', what: 'Checked GitHub for an update', url: `${site}/releases`, status: 200, ok: true, timestamp: checkStarted || Date.now(), detail: 'No newer version' }); });
+  autoUpdater.on('update-available', (info) => {
+    logRequest({ kind: 'misc', what: 'Checked GitHub for an update', url: `${site}/releases`, status: 200, ok: true, timestamp: checkStarted || Date.now(), detail: `Version ${info && info.version} is available` });
+    dlStarted = Date.now();
+    sendUpdateProgress({ state: 'downloading', version: info && info.version, percent: null, transferred: 0, total: 0, bytesPerSecond: 0 }, true);
+  });
+  autoUpdater.on('download-progress', (p) => {
+    if (!dlStarted) dlStarted = Date.now();
+    const total = Number(p && p.total) || 0, transferred = Number(p && p.transferred) || 0;
+    sendUpdateProgress({ state: 'downloading', version: updateProgress && updateProgress.version, percent: total ? Math.min(1, Math.max(0, transferred / total)) : null, transferred, total, bytesPerSecond: Number(p && p.bytesPerSecond) || 0 });
+  });
+  autoUpdater.on('error', (err) => {
+    console.warn('Update check failed:', err && err.message);
+    if (updateProgress) logRequest({ kind: 'misc', what: 'Downloaded the update', url: `${site}/releases`, status: null, ok: false, timestamp: dlStarted || Date.now(), error: String((err && err.message) || err).split('\n')[0].slice(0, 160) });
+    sendUpdateProgress(null, true);
+  });
   autoUpdater.on('update-downloaded', async (info) => {
+    logRequest({ kind: 'misc', what: 'Downloaded the update', url: `${site}/releases`, status: 200, ok: true, timestamp: dlStarted || Date.now(), detail: `Version ${info && info.version}` });
+    sendUpdateProgress(null, true);
     if (offerUpdate({ version: info.version, notes: info.releaseNotes, install: () => { app.isQuiting = true; autoUpdater.quitAndInstall(); } })) return;
     // the release notes (from renderer/releases.js) travel with the update; show them as plain text
     const raw = Array.isArray(info.releaseNotes) ? info.releaseNotes.map(n => n && n.note).join('\n') : String(info.releaseNotes || '');

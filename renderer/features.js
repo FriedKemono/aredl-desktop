@@ -16,6 +16,8 @@
   document.addEventListener('mousemove', (e) => { mouse.x = e.clientX; mouse.y = e.clientY; }, { passive: true });
   const ICON_X = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>';
   const ICON_DL = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v9M6.5 9.5L10 13l3.5-3.5M4 16.5h12"/></svg>';
+  const ICON_PLAY = '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M6.5 4.2v11.6a.6.6 0 0 0 .92.5l9-5.8a.6.6 0 0 0 0-1l-9-5.8a.6.6 0 0 0-.92.5z"/></svg>';
+  const ICON_STOP = '<svg viewBox="0 0 20 20" fill="currentColor"><rect x="5" y="5" width="10" height="10" rx="1.8"/></svg>';
   const ICON_INFO = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 9.2v4.6"/><circle cx="10" cy="6.4" r=".5" fill="currentColor"/></svg>';
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   const num = (v) => { const n = Number(v); return v === '' || v == null || !Number.isFinite(n) ? null : n; };
@@ -56,7 +58,203 @@
     return handle;
   }
   fx.closeModal = () => { if (current) current.close(); };
+  // A window to choose one level from the lists (by name, position or ID); resolves with the level, or null
+  fx.pickLevel = function pickLevel({ title = 'Choose a level' } = {}) {
+    return new Promise((resolve) => {
+      let picked = null;
+      const m = openModal({ title, onClose: () => resolve(picked) });
+      const input = el('input', 'fx-input'); input.type = 'text'; input.placeholder = 'Search by name, position or ID…'; input.setAttribute('aria-label', 'Search levels');
+      const list = el('div', 'fx-pick-list'); m.body.append(input, list);
+      const pool = () => [...levelsOf('classic'), ...levelsOf('platformer')];
+      const draw = () => {
+        const q = input.value.trim().toLowerCase(), all = pool();
+        if (!all.length) { list.replaceChildren(el('div', 'dim', 'The level list hasn’t loaded yet.')); return; }
+        const hits = (q ? all.filter(l => (l.name || '').toLowerCase().includes(q) || String(l.level_id).includes(q) || (l.position != null && `#${l.position}` === q)) : all).slice(0, 40);
+        list.replaceChildren(...(hits.length ? hits.map(l => {
+          const b = el('button', 'pl-result'); b.type = 'button';
+          b.append(el('span', 'pos', l.position != null ? `#${l.position}` : '—'), el('span', 'nm', l.name || '—'), el('span', 'id', String(l.level_id)));
+          b.addEventListener('click', () => { picked = l; m.close(); });
+          return b;
+        }) : [el('div', 'dim', 'No level matches that.')]));
+      };
+      input.addEventListener('input', draw); draw(); setTimeout(() => input.focus(), 30);
+      Promise.all([ensureLevels('classic'), ensureLevels('platformer')]).then(() => { if (list.isConnected) draw(); }).catch(() => {});
+    });
+  };
   fx.openModal = openModal;
+
+  // ---- Submit a record (Submissions tab, palette) -------------------------------------------------------------------------
+  // The form of aredl.net’s record submission in a window. Checked by Pure.checkSubmission (the main process checks it again) and
+  // sent with POST /{aredl|arepl}/submissions; the request shows in Settings › Request log like every other one.
+  const CHEVRON = '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg>';
+  const GUIDELINES_URL = 'https://aredl.net/guidelines';
+  fx.openSubmitRecord = function openSubmitRecord() {
+    if (!state.signedIn) { showToast('Sign in from Settings to submit a record.'); return; }
+    const f = { mode: tabModes.submissions === 'platformer' ? 'platformer' : 'classic', level: null };
+    let sending = false, closeMenu = () => {};
+    const m = openModal({ title: 'Record submission', wide: true, persistent: true, onClose: () => closeMenu() });
+    const fields = {}; // name -> { input, label } (for the error mark)
+
+    // Classic / Platformer
+    const bar = el('div', 'fx-listbar'); bar.setAttribute('role', 'tablist');
+    const chips = MODES.map(md => {
+      const b = el('button', 'fx-listchip', modeLabel(md)); b.type = 'button'; b.setAttribute('role', 'tab');
+      b.addEventListener('click', () => { if (sending || f.mode === md) return; f.mode = md; f.level = null; closeMenu(); paintMode(); paintLevel(); clearError(); });
+      bar.appendChild(b); return b;
+    });
+    const paintMode = () => chips.forEach((b, i) => { const on = MODES[i] === f.mode; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
+
+    const form = el('div', 'fx-form sub-form');
+    const field = (name, label, required, wide, control) => {
+      const row = el('div', 'fx-field' + (wide ? ' wide' : ''));
+      const lab = el('span', 'fx-label', label);
+      if (required) { const star = el('span', 'fx-req', '*'); star.setAttribute('aria-hidden', 'true'); lab.appendChild(star); }
+      row.append(lab, control); form.appendChild(row);
+      fields[name] = { control };
+      return row;
+    };
+    const text = (name, ph, label, required, wide, mode) => {
+      const inp = el('input', 'fx-input'); inp.type = 'text'; inp.placeholder = ph; inp.autocomplete = 'off'; inp.spellcheck = false;
+      inp.setAttribute('aria-label', label); if (required) inp.setAttribute('aria-required', 'true');
+      if (mode) inp.inputMode = mode;
+      inp.addEventListener('input', clearError);
+      inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+      field(name, label, required, wide, inp); return inp;
+    };
+    const choice = (name, label, ph, options, wide) => {
+      const sel = el('select', 'fx-select'); sel.setAttribute('aria-label', label); sel.setAttribute('aria-required', 'true');
+      const first = el('option', null, ph); first.value = ''; first.hidden = true; first.selected = true; sel.appendChild(first); // the placeholder cannot be picked again
+      options.forEach(o => { const opt = el('option', null, o); opt.value = o; sel.appendChild(opt); });
+      sel.addEventListener('change', clearError);
+      field(name, label, true, wide, sel); return sel;
+    };
+
+    // Level: a dropdown with a search box (the list of the chosen tab)
+    const levelWrap = el('div', 'dd');
+    const levelBtn = el('button', 'dd-btn'); levelBtn.type = 'button'; levelBtn.setAttribute('aria-haspopup', 'listbox'); levelBtn.setAttribute('aria-label', 'Level'); levelBtn.setAttribute('aria-required', 'true');
+    levelBtn.innerHTML = `<span class="dd-label"></span>${CHEVRON}`;
+    levelWrap.appendChild(levelBtn);
+    const levelLabel = levelBtn.querySelector('.dd-label');
+    const paintLevel = () => { levelLabel.textContent = f.level ? `${f.level.position != null ? `#${f.level.position}  ` : ''}${f.level.name || f.level.level_id}` : 'Select a level'; levelLabel.classList.toggle('placeholder', !f.level); };
+    field('level', 'Level', true, true, levelWrap);
+    fields.level.control = levelBtn; // (the error mark goes on the button)
+
+    const video = text('video', 'Video link to your completion', 'Completion link', true, true);
+    const device = choice('device', 'Device', 'Select a device', ['PC', 'Mobile']);
+    const modMenu = choice('modMenu', 'Mod menu', 'Select a mod menu', Pure.MOD_MENUS);
+    const customId = text('customId', 'ID of the level copy used', 'Custom ID', false, false, 'numeric');
+    const rawUrl = text('rawUrl', 'Link to your raw footage', 'Raw footage', false, false);
+    const notes = text('notes', 'Anything you’d like the staff to know', 'Additional notes', false, true);
+    notes.maxLength = Pure.SUBMISSION_LIMITS.notes;
+
+    // the level list
+    levelBtn.addEventListener('click', () => (menu ? closeMenu() : openMenu()));
+    let menu = null, menuCleanup = null;
+    function openMenu() {
+      if (sending) return;
+      menu = el('div', 'dd-menu sub-level-menu');
+      const search = el('input', 'fx-input'); search.type = 'text'; search.placeholder = 'Search by name, position or ID…'; search.autocomplete = 'off'; search.spellcheck = false; search.setAttribute('aria-label', 'Search levels');
+      const list = el('div', 'sub-level-list'); list.setAttribute('role', 'listbox');
+      const more = el('div', 'fx-hint sub-level-more');
+      menu.append(search, list, more);
+      const draw = () => {
+        const q = search.value.trim().toLowerCase().replace(/^#/, ''), all = levelsOf(f.mode);
+        if (!all.length) { list.replaceChildren(el('div', 'dim sub-level-empty', 'The level list hasn’t loaded yet.')); more.textContent = ''; return; }
+        const hits = q ? all.filter(l => (l.name || '').toLowerCase().includes(q) || String(l.level_id).includes(q) || (l.position != null && String(l.position) === q)) : all;
+        const shown = hits.slice(0, 50);
+        list.replaceChildren(...(shown.length ? shown.map(l => {
+          const b = el('button', 'pl-result' + (f.level && f.level.id === l.id ? ' selected' : '')); b.type = 'button'; b.setAttribute('role', 'option');
+          b.append(el('span', 'pos', l.position != null ? `#${l.position}` : '—'), el('span', 'nm', l.name || '—'), el('span', 'id', String(l.level_id)));
+          b.addEventListener('click', () => { f.level = l; paintLevel(); clearError(); closeMenu(); video.focus(); });
+          return b;
+        }) : [el('div', 'dim sub-level-empty', 'No level matches that.')]));
+        more.textContent = hits.length > shown.length ? `Showing ${shown.length} of ${hits.length.toLocaleString()} levels. Type to narrow it down.` : '';
+      };
+      search.addEventListener('input', draw);
+      search.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); const first = list.querySelector('.pl-result'); if (first) first.click(); }
+        else if (e.key === 'ArrowDown') { e.preventDefault(); const first = list.querySelector('.pl-result'); if (first) first.focus(); }
+      });
+      list.addEventListener('keydown', (e) => {
+        const items = [...list.querySelectorAll('.pl-result')], i = items.indexOf(document.activeElement);
+        if (e.key === 'ArrowDown' && i >= 0) { e.preventDefault(); (items[i + 1] || items[i]).focus(); }
+        else if (e.key === 'ArrowUp' && i >= 0) { e.preventDefault(); (items[i - 1] || search).focus(); }
+      });
+      document.body.appendChild(menu);
+      levelBtn.classList.add('open');
+      const r = levelBtn.getBoundingClientRect(), vw = window.innerWidth, vh = window.innerHeight, PAD = 10;
+      menu.style.width = Math.min(Math.max(r.width, 360), vw - 2 * PAD) + 'px';
+      draw();
+      const below = vh - r.bottom - PAD - 6, above = r.top - PAD - 6, flip = below < 260 && above > below;
+      menu.style.maxHeight = Math.max(160, Math.min(380, flip ? above : below)) + 'px';
+      const mh = menu.offsetHeight;
+      menu.classList.toggle('up', flip);
+      menu.style.left = Math.min(Math.max(r.left, PAD), Math.max(PAD, vw - menu.offsetWidth - PAD)) + 'px';
+      menu.style.top = Math.min(Math.max(flip ? r.top - mh - 6 : r.bottom + 6, PAD), Math.max(PAD, vh - mh - PAD)) + 'px';
+      const outside = (e) => { if (menu && !menu.contains(e.target) && !levelBtn.contains(e.target)) closeMenu(); };
+      const onKey = (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeMenu(); levelBtn.focus(); } }; // Esc closes the list, not the window
+      document.addEventListener('mousedown', outside, true);
+      window.addEventListener('keydown', onKey, true); // (the window sees the key before the modal’s own handler on the document)
+      window.addEventListener('blur', closeMenu); window.addEventListener('resize', closeMenu);
+      menuCleanup = () => { document.removeEventListener('mousedown', outside, true); window.removeEventListener('keydown', onKey, true); window.removeEventListener('blur', closeMenu); window.removeEventListener('resize', closeMenu); };
+      if (!levelsOf(f.mode).length) ensureLevels(f.mode).then(() => { if (menu) draw(); }).catch(() => {});
+      setTimeout(() => search.focus(), 20);
+    }
+    closeMenu = () => {
+      if (!menu) return;
+      const gone = menu; menu = null; levelBtn.classList.remove('open');
+      if (menuCleanup) { menuCleanup(); menuCleanup = null; }
+      gone.classList.add('closing'); setTimeout(() => gone.remove(), 140);
+    };
+
+    // errors and sending
+    const err = el('div', 'sub-err'); err.setAttribute('role', 'alert'); err.hidden = true;
+    function clearError() {
+      err.hidden = true; err.textContent = '';
+      Object.values(fields).forEach(x => x.control.classList.remove('bad'));
+      form.querySelectorAll('.dd-btn.bad').forEach(b => b.classList.remove('bad'));
+    }
+    function showError(field, msg) {
+      clearError();
+      const c = fields[field] && fields[field].control;
+      if (c) { c.classList.add('bad'); const dd = c.closest('.dd'); if (dd) dd.querySelector('.dd-btn').classList.add('bad'); if (!dd) c.focus(); }
+      err.textContent = msg; err.hidden = false;
+    }
+    const guide = el('div', 'fx-hint sub-guide');
+    guide.append('By submitting this record, you acknowledge that it follows the ');
+    const link = el('a', null, 'submission guidelines'); link.href = GUIDELINES_URL; link.target = '_blank'; link.rel = 'noopener noreferrer';
+    guide.append(link, '.');
+
+    const actions = el('div', 'fx-row');
+    const submit = el('button', 'btn small-btn', 'Submit record'); submit.type = 'button';
+    const cancel = el('button', 'btn btn-ghost small-btn', 'Cancel'); cancel.type = 'button';
+    cancel.addEventListener('click', () => { if (!sending) m.close(); });
+    actions.append(submit, cancel);
+
+    async function send() {
+      if (sending) return;
+      const input = { mode: f.mode, levelId: f.level ? f.level.id : '', videoUrl: video.value, device: device.value, modMenu: modMenu.value, customId: customId.value, rawUrl: rawUrl.value, notes: notes.value };
+      const checked = Pure.checkSubmission(input);
+      if (!checked.ok) { showError(checked.field, checked.error); return; }
+      clearError(); sending = true; submit.disabled = true; cancel.disabled = true; submit.textContent = 'Submitting…';
+      try {
+        await window.aredl.createSubmission(input);
+        showToast('Record submitted. A moderator will check it.');
+        m.close();
+        state.submissionsLoaded = false; // the list now has one more
+        if (document.getElementById('tab-submissions').classList.contains('active')) loadSubmissions();
+      } catch (e) {
+        sending = false; submit.disabled = false; cancel.disabled = false; submit.textContent = 'Submit record';
+        err.textContent = `The record couldn’t be submitted. ${errMsg(e)}`; err.hidden = false;
+      }
+    }
+    submit.addEventListener('click', send);
+
+    m.body.append(bar, form, err, guide, actions);
+    paintMode(); paintLevel();
+    if (!levelsOf(f.mode).length) ensureLevels(f.mode).catch(() => {});
+    setTimeout(() => levelBtn.focus(), 30);
+  };
   // A question with two buttons: resolves true for the confirming one, false for Cancel, Esc, the X or a click outside.
   fx.confirm = ({ title, body, confirmLabel = 'OK', danger = false }) => new Promise((resolve) => {
     let answered = false;
@@ -317,6 +515,7 @@
         ['notifyFollowed', 'Desktop notifications for followed levels', () => appSettings.notifyFollowed === true, 'desktop notifications followed levels'],
         ['notifyNewLevels', 'Desktop notifications for new levels', () => appSettings.notifyNewLevels === true, 'desktop notifications new levels'],
         ['mediaKeys', 'Media keys', () => appSettings.mediaKeys !== false, 'media keys play pause next previous'],
+        ['hoverSounds', 'Hover sounds', () => appSettings.hoverSounds === true, 'hover sounds tick sound audio click mouse'],
         ['showSongNames', 'Song names', () => appSettings.showSongNames !== false, 'show song names'],
         ['gdDetailsToggle', 'GD level details', () => appSettings.gdDetails !== false, 'gd level details length objects downloads likes rate description'],
         ['gdExtendedToggle', 'Extended level info', () => appSettings.gdExtended === true, 'extended level info creator stars copied from uploaded updated editor time'],
@@ -331,6 +530,7 @@
       ...THEMES.map(t => ({ kind: 'Action', onlyWhenSearching: true, label: `Theme: ${t.name}`, hint: appSettings.theme === t.id ? 'The current theme' : 'Changes the colour scheme', keys: `theme ${t.name} colour color scheme`,
         run: () => { const card = document.querySelector(`[data-theme-id="${t.id}"]`); if (card) card.click(); } })),
       ...(typeof barLevel === 'function' && barLevel() ? [{ kind: 'Action', label: 'Level card', hint: `Makes a picture of ${barLevel().name} to copy or save`, keys: 'export level card image picture share png save', run: () => fx.openLevelCard(barLevel()) }] : []),
+      { kind: 'Action', label: 'Submit a record', hint: 'Opens the form to submit a completion for a moderator to check · Submissions', keys: 'submit a record completion submission send video report new', run: () => { showTab('submissions'); fx.openSubmitRecord(); } },
       { kind: 'Action', label: 'Video queue', hint: 'The levels whose videos play one after another', keys: 'video queue playlist play next videos', run: () => fx.openQueue() },
       { kind: 'Action', label: 'Pick a level', hint: 'Rolls a random level to play, using your filters', keys: 'pick a random level to play dice roll next what should i play', run: () => fx.openPicker() },
       { kind: 'Action', label: 'Points what-if', hint: 'Opens the calculator for points and rank after beating a level', keys: 'open the points what-if calculator rank points calculator if', run: () => fx.openWhatIf() },
@@ -1550,6 +1750,76 @@
   };
   // The nong list of the song menu, laid out like Jukebox's: the selected song first, "Stored nongs" (the original and what Jukebox already
   // has), then "Download nongs". The original song is a row of its own. A button that cannot be used is greyed out with the reason on hover.
+  // ---- listening to a nong (the play icon of the song menu) ----
+  // One nong at a time: the app downloads it to a temporary file, plays it itself (never through Geometry Dash) and deletes the file as soon as the
+  // playback stops: the stop button, the end of the song, another nong, or Stop in the status bar. It keeps playing when the song menu is closed.
+  let listening = null; // { key, label, btn, audio, id, loading, cancelled, songId, levelId }
+  // The volume of what is listened to: 0–100, kept (and synced) as the setting listenVolume. The slider is in the status bar chip.
+  const listenVolume = () => { const v = Number(appSettings.listenVolume); return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100; };
+  const setListenVolume = (v) => { setSetting('listenVolume', v); if (listening && listening.audio) listening.audio.volume = v / 100; };
+  const paintListen = (btn, state) => { // 'idle' | 'loading' | 'playing'
+    btn.classList.toggle('playing', state === 'playing');
+    btn.dataset.wheel = state === 'loading' ? '1' : ''; // the loading wheel (see watchBusyButtons)
+    btn.innerHTML = state === 'playing' ? ICON_STOP : ICON_PLAY;
+    const tip = state === 'playing' ? 'Stop listening' : state === 'loading' ? 'Downloading… click to cancel' : 'Listen to this nong';
+    btn.dataset.tip = tip; btn.setAttribute('aria-label', tip);
+  };
+  // the status bar chip: what is playing, with Pause / Play and Stop
+  function listenChip() {
+    if (typeof statusSet !== 'function') return;
+    if (!listening) { statusSet('listen', null); if (typeof lastBgStatus !== 'undefined') lastBgStatus.delete('listen'); return; }
+    const draw = () => {
+      const c = listening;
+      if (!c) return;
+      const paused = !!(c.audio && c.audio.paused && !c.audio.ended);
+      statusSet('listen', {
+        icon: c.loading ? 'spin' : paused ? 'pause' : 'dot',
+        text: c.loading ? 'Downloading a nong to listen to' : paused ? 'Paused' : 'Listening to a nong',
+        sub: c.label, progress: null,
+        volume: c.loading ? null : { value: listenVolume(), onChange: setListenVolume },
+        buttons: c.loading ? [{ act: 'close', tip: 'Cancel' }] : [{ act: 'toggle', label: paused ? 'Play' : 'Pause' }, { act: 'back', label: 'Back', tip: 'Back to the song menu of this nong' }, { act: 'close', tip: 'Stop (the downloaded file is deleted)' }],
+        onAct: (act) => {
+          const cc = listening;
+          if (!cc) return;
+          if (act === 'close') stopListening();
+          else if (act === 'toggle' && cc.audio) { if (cc.audio.paused) cc.audio.play().catch(() => {}); else cc.audio.pause(); }
+          else if (act === 'back') { if (!document.querySelector('.songmenu')) fx.openSongLevels(cc.songId, cc.levelId); } // (it keeps playing; the menu is the one it was started from)
+        },
+      });
+    };
+    if (typeof lastBgStatus !== 'undefined') lastBgStatus.set('listen', draw);
+    draw();
+  }
+  fx.listenActive = () => !!(listening && listening.audio); // (the media keys follow a nong that is playing, see syncMediaKeys)
+  fx.listenToggle = () => { const c = listening; if (c && c.audio) { if (c.audio.paused) c.audio.play().catch(() => {}); else c.audio.pause(); } };
+  function stopListening() {
+    const cur = listening; if (!cur) return;
+    listening = null; cur.cancelled = true;
+    if (cur.audio) { try { cur.audio.pause(); cur.audio.removeAttribute('src'); cur.audio.load(); } catch { /* already stopped */ } } // lets go of the file so it can be deleted
+    if (cur.id) window.aredl.nongPreviewEnd(cur.id);
+    paintListen(cur.btn, 'idle');
+    listenChip();
+  }
+  async function listenTo(item, btn, from = {}) {
+    if (listening && listening.key === item.key) { stopListening(); return; } // a second click stops it (or cancels the download)
+    stopListening();
+    const cur = listening = { key: item.key, label: item.artist ? `${item.artist} - ${item.name}` : item.name, btn, audio: null, id: null, loading: true, cancelled: false, songId: from.songId, levelId: from.levelId };
+    paintListen(btn, 'loading'); listenChip();
+    const r = await window.aredl.nongPreview(item.key).catch(() => ({ ok: false, error: 'The download failed.' }));
+    if (cur.cancelled) { if (r && r.id) window.aredl.nongPreviewEnd(r.id); return; } // stopped while it downloaded: the file goes straight away
+    if (!r.ok) { listening = null; paintListen(cur.btn, 'idle'); listenChip(); showToast(r.error || 'The download failed', 4000); return; }
+    cur.id = r.id; cur.loading = false;
+    const fail = () => { if (listening === cur) { stopListening(); showToast('This file could not be played', 4000); } };
+    const audio = cur.audio = new Audio(r.url);
+    audio.volume = listenVolume() / 100;
+    audio.addEventListener('ended', () => { if (listening === cur) stopListening(); });
+    audio.addEventListener('error', fail);
+    audio.addEventListener('pause', () => { if (listening === cur) listenChip(); });
+    audio.addEventListener('play', () => { if (listening === cur) listenChip(); });
+    paintListen(cur.btn, 'playing'); listenChip();
+    audio.play().catch(fail);
+  }
+
   async function fillNongs(m, col, songId, levelId) {
     const api = window.aredl;
     const bar = el('div', 'fx-nongbar'), q = el('input', 'fx-input');
@@ -1592,7 +1862,8 @@
       const list = el('ul', 'fx-pop-list');
       [
         ['Download', 'The arrow saves the nong as a file wherever it is chosen. It works in every mode, also while the game is running.'],
-        ['Download to GD', 'Shown when Geometry Dash file changes (Settings › Sync & songs) is Safe or Risky, and hidden when it is Off. Safe saves the nong as the song’s .mp3 in the game folder, after backing up the file that was there. Risky adds the nong to Jukebox and selects it; without Jukebox it works like Safe. A nong Jukebox already has shows Select instead.'],
+        ['Listen', 'The play icon downloads the nong to a temporary file and plays it here in the app, never through Geometry Dash. It keeps playing when this menu is closed, and the status bar shows it with Pause and Stop. When the playback stops (the stop button, the end of the song, another nong or Stop in the status bar) the file is deleted. It works in every mode, also while the game is running.'],
+        ['Download to GD', 'Shown when Geometry Dash file changes (Settings › Songs) is Safe or Risky, and hidden when it is Off. Safe saves the nong as the song’s .mp3 in the game folder, after backing up the file that was there. Risky adds the nong to Jukebox and selects it; without Jukebox it works like Safe. A nong Jukebox already has shows Select instead.'],
         ['Select', 'Risky only. Makes Jukebox play the original song or a nong it already has.'],
         ['Delete', 'Risky only. Removes a nong from Jukebox for this song and deletes its file unless another song uses it. If it was the selected one, the original song is selected again.'],
         ['Undo last change', 'Puts the files back the way they were before the latest change. Only one backup exists, so only the latest change can be undone.'],
@@ -1614,9 +1885,9 @@
     let acting = false, lastSig = ''; // acting: an action is running (the 2-second check waits); lastSig: what the list was last drawn from
     const runOff = () => (running === true ? 'Geometry Dash is running. Close it to change files.' : '');
     const lock = (on) => [...rowBtns, ...fixedBtns].forEach(b => { b.disabled = on || b.dataset.off === '1'; b.classList.toggle('busy', on && b.dataset.busy === '1'); });
-    const offTip = 'Turned off. Choose Safe or Risky in Settings › Sync & songs › Geometry Dash file changes';
+    const offTip = 'Turned off. Choose Safe or Risky in Settings › Songs › Geometry Dash file changes';
     const gate = (btn, reason) => { if (reason) { btn.disabled = true; btn.dataset.off = '1'; btn.dataset.tip = reason; } else { delete btn.dataset.off; btn.disabled = false; } return btn; };
-    const selectReason = () => !folderOk() ? 'Set Geometry Dash’s folder in Settings › Sync & songs first' : mode() === 'off' ? offTip : mode() !== 'risky' ? 'Changing Jukebox needs Risky in Settings › Sync & songs › Geometry Dash file changes' : !usable() ? 'Jukebox’s file for this song is not usable' : '';
+    const selectReason = () => !folderOk() ? 'Set Geometry Dash’s folder in Settings › Songs first' : mode() === 'off' ? offTip : mode() !== 'risky' ? 'Changing Jukebox needs Risky in Settings › Songs › Geometry Dash file changes' : !usable() ? 'Jukebox’s file for this song is not usable' : '';
 
     // Run an action with the button marked busy; the label never changes, so the button never moves
     const busy = async (btn, fn) => { acting = true; btn.dataset.busy = '1'; lock(true); try { return await fn(); } finally { acting = false; delete btn.dataset.busy; lock(false); } };
@@ -1662,15 +1933,16 @@
       if (listed && mode() !== 'off' && !stored) {
         const toGd = button('Download to GD', riskyJb() ? `Add it to Jukebox and select it for song ${songId}` : `Put it in Geometry Dash as song ${songId}`);
         let off = '';
-        if (!folderOk()) off = 'Set Geometry Dash’s folder in Settings › Sync & songs first';
+        if (!folderOk()) off = 'Set Geometry Dash’s folder in Settings › Songs first';
         else if (riskyJb() && (!jb.ok || (jb.hasSong && !jb.songOk))) off = 'Jukebox’s files are not in the format this app expects, so they will not be changed. Safe mode would replace the song file instead.';
         else off = runOff();
         gate(toGd, off);
         toGd.addEventListener('click', async () => {
           if (!await ask({ title: `Replace song ${songId}?`, body: gdText(item.name), ok: 'Download to GD' })) return;
-          showToast(`Downloading “${item.name}”…`, 2500);
-          const sn = songNames.get(String(songId));
+          const sn = songNames.get(String(songId)), idle = toGd.textContent;
+          toGd.textContent = 'Downloading…'; // greyed out with the loading wheel until it is done
           const r = await busy(toGd, () => api.nongDownload({ key: item.key, mode: 'gd', songId, songInfo: sn ? { name: sn.name, artist: sn.artist } : null }));
+          toGd.textContent = idle;
           if (r.ok) { showToast(r.via === 'jukebox' ? `Jukebox now uses “${item.name}”` : `Song ${songId} is now “${item.name}”`, 3500); await refresh(); } else showToast(r.error || 'The download failed', 4500);
         });
         add(toGd);
@@ -1685,6 +1957,15 @@
           if (r.ok) { showToast(`Deleted “${item.name}” from Jukebox`); await refresh(); } else showToast(r.error || 'Could not delete the nong', 4500);
         });
         add(del);
+      }
+      // Listen: an icon that downloads the nong, plays it here and deletes the file when the playback stops. Always available (also while the game runs).
+      if (listed) {
+        const pv = el('button', 'btn btn-ghost small-btn nong-icon'); pv.type = 'button';
+        const mine = listening && listening.key === item.key;
+        if (mine) listening.btn = pv; // the list is redrawn when Jukebox or the game changes: the playing row keeps its stop button
+        paintListen(pv, mine ? (listening.loading ? 'loading' : 'playing') : 'idle');
+        pv.addEventListener('click', () => listenTo(item, pv, { songId, levelId }));
+        row.appendChild(pv);
       }
       // Download: saves the nong as a file. An icon, always available (also while the game runs).
       if (listed) {
@@ -1706,7 +1987,7 @@
       const b = gd && gd.backup;
       gate(openBtn, running === true ? 'Geometry Dash is already running.' : '');
       openBtn.dataset.tip = running === true ? 'Geometry Dash is already running.' : 'Start Geometry Dash';
-      gate(undoBtn, !folderOk() ? 'Set Geometry Dash’s folder in Settings › Sync & songs first' : mode() === 'off' ? offTip : !b ? 'Nothing to undo' : b.songId !== songId ? `The last change was to song ${b.songId}, so it can only be undone from that song’s menu or Settings › Sync & songs` : runOff());
+      gate(undoBtn, !folderOk() ? 'Set Geometry Dash’s folder in Settings › Songs first' : mode() === 'off' ? offTip : !b ? 'Nothing to undo' : b.songId !== songId ? `The last change was to song ${b.songId}, so it can only be undone from that song’s menu or Settings › Songs` : runOff());
       if (b) undoBtn.dataset.tip = undoBtn.dataset.off === '1' ? undoBtn.dataset.tip : `Put the files back the way they were before “${b.label}”`;
       // a line only when Jukebox is there but cannot be used
       let warn = '';
@@ -1852,7 +2133,7 @@
     // in the background, a few seconds after start-up, when it is switched on
     setTimeout(() => { if (appSettings.levelDlAuto === true && appSettings.levelCache !== false) startDownload(); }, 10000);
   }
-  // Settings › Sync & songs › Geometry Dash folder: the place "Download to GD" writes to, how much the app may change there, and Jukebox.
+  // Settings › Songs › Geometry Dash folder: the place "Download to GD" writes to, how much the app may change there, and Jukebox.
   const TAMPER_TEXT = {
     off: 'Nothing in Geometry Dash’s or Jukebox’s folders is ever written, backed up or undone. Risk: none. Download (to a file you choose) and reading what Jukebox has selected still work.',
     safe: 'Download to GD puts the nong in the game’s song folder as the song’s ID plus .mp3, replacing that one file after backing it up. Jukebox is only read. Risk: low. One file changes and Undo puts it back. If Jukebox has another nong selected for that song, the game keeps playing that one, and Jukebox will treat the new file as the original.',
@@ -1952,7 +2233,7 @@
   // ==========================================================================
   const SYNC_REPORT_KEY = 'aredl-sync-report';
   let syncSections = [];
-  const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return !Number.isFinite(s) ? '' : s < 60 ? 'just now' : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : `${Math.round(s / 86400)} d ago`; };
+  const ago = (iso) => (Number.isFinite(Date.parse(iso)) ? formatRelativeTime(new Date(iso)) : ''); // (the same “x ago” as everywhere: Settings › Dates sets its precision)
   const partName = (id) => (syncSections.find(s => s.id === id) || { label: id }).label;
   function syncResultBox(kind, title, lines = []) {
     const box = $('#syncResult'); box.replaceChildren(); box.className = `transfer-result ${kind}`;

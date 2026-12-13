@@ -22,3 +22,4 @@
 - [ ] New content is modelled on the nearest existing feature and reuses its helpers, classes, wording and behaviour (`07-follow-existing.md`).
 - [ ] No native dropdown list or system tooltip appears in the new view; every `<select>` is the custom dropdown, and level names are `a[data-jump]` links.
 - [ ] A new chart is the type that suits its data, has axes and guide lines (columns) and a click-to-open detail, and its numbers copy on click.
+- [ ] Every existing setting that covers the new or changed content is obeyed (`07-follow-existing.md`, “Existing settings decide…”).

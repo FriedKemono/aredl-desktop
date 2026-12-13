@@ -29,10 +29,16 @@ window.addEventListener('error', (e) => {
   if (!banner) {
     banner = document.createElement('div');
     banner.id = 'fatalErrorBanner';
-    banner.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:9999;background:#7f1d1d;color:#fff;font:12px/1.5 monospace;padding:10px 14px;max-height:40vh;overflow:auto;white-space:pre-wrap;';
+    banner.style.cssText = 'position:fixed;bottom:0;left:0;right:0;z-index:9999;background:#7f1d1d;color:#fff;font:12px/1.5 monospace;padding:10px 44px 10px 14px;max-height:40vh;overflow:auto;white-space:pre-wrap;';
+    const x = document.createElement('button');
+    x.type = 'button'; x.textContent = '✕'; x.setAttribute('aria-label', 'Close this message');
+    x.style.cssText = 'float:right;position:sticky;top:0;margin:-4px -34px 0 8px;width:26px;height:26px;border:0;border-radius:50%;background:rgba(255,255,255,.18);color:#fff;font:14px/26px sans-serif;cursor:pointer;';
+    x.addEventListener('click', () => banner.remove()); // closed: the next error opens it again
+    banner.appendChild(x);
+    banner.appendChild(document.createElement('span')).className = 'fatal-text';
     document.body.appendChild(banner);
   }
-  banner.textContent += `Script error: ${e.message} (${e.filename}:${e.lineno})\n`;
+  banner.querySelector('.fatal-text').textContent += `Script error: ${e.message} (${e.filename}:${e.lineno})\n`;
 });
 
 const $ = (sel) => document.querySelector(sel);
@@ -449,7 +455,7 @@ function formatRelativeTime(date) {
 let appSettings = {};
 // Sliders fire dozens of times a second while you drag them; writing settings.json on every tick is wasted work,
 // so these keys are gathered up and written once the handle settles (everything else is still saved straight away).
-const SOFT_SETTING_KEYS = new Set(['recentLevels', 'radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity']);
+const SOFT_SETTING_KEYS = new Set(['recentLevels', 'radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity', 'listenVolume']);
 let softPatch = null, softTimer = null;
 function flushSoftSettings() {
   clearTimeout(softTimer); softTimer = null;
@@ -502,6 +508,7 @@ $('#gdDetailsToggle').addEventListener('change', () => {
 function applyAdvancedVisibility() {
   const show = appSettings.showAdvanced === true;
   document.querySelectorAll('#tab-settings .adv-only').forEach(n => { n.hidden = !show; });
+  if (window.refreshSettingsCounts) window.refreshSettingsCounts();
   const t = document.getElementById('showAdvanced');
   if (t) t.checked = show;
   const tab = document.getElementById('tab-settings');
@@ -578,7 +585,7 @@ function applyTheme(id) {
   updateAdaptiveControls();
   applyBgBlur();
   applyAppearance();
-  if (state.adaptive) adaptAccent(currentBgVid);
+  if (state.adaptive) { if (currentBgVid == null && adaptiveStartKey()) setPageBackground(null); else adaptAccent(currentBgVid); }
   renderThemePicker(t.id);
   // keep the native window buttons in step with the title bar colour
   try { window.aredl.setTitleBarOverlay({ color: '#00000000', symbolColor: t.dim }); } catch { /* not on Windows */ }
@@ -973,6 +980,8 @@ window.addEventListener('blur', () => navDragEnd(false));
 // ---- Settings search: type to narrow the settings page down to the cards / options that match ----
 (function settingsSearch() {
   const root = $('#tab-settings'), input = $('#settingsSearch'), clear = $('#settingsSearchClear'), none = $('#settingsNoResults');
+  const countEl = document.createElement('span'); countEl.className = 'settings-found'; countEl.id = 'settingsFound'; // “N settings found” beside the box
+  input.closest('.settings-search').after(countEl);
   const norm = (t) => String(t || '').toLowerCase().replace(/\s+/g, ' ').trim();
   const unavailable = (el) => el.hidden || !!el.closest('[hidden]'); // options the app itself is hiding right now stay hidden
   function run() {
@@ -982,7 +991,8 @@ window.addEventListener('blur', () => navDragEnd(false));
     const cards = [...root.querySelectorAll(':scope > .settings-card, :scope > .api-logs > .settings-card')];
     const heads = [...root.querySelectorAll(':scope > .settings-section')];
     root.classList.toggle('searching', terms.length > 0); // while searching, folded categories show what matches
-    root.querySelectorAll('.search-hide').forEach(el => el.classList.remove('search-hide'));
+    root.querySelectorAll('.search-hide,.search-hit').forEach(el => el.classList.remove('search-hide', 'search-hit'));
+    countEl.textContent = '';
     if (!terms.length) { none.hidden = true; return; }
     const shown = new Set();
     cards.forEach(card => {
@@ -993,7 +1003,7 @@ window.addEventListener('blur', () => navDragEnd(false));
         if (title && match(title.textContent)) visible = true; // the card's own name matches: keep all of it
         else {
           visible = false;
-          lines.forEach(l => { if (match(l.textContent)) visible = true; else l.classList.add('search-hide'); });
+          lines.forEach(l => { if (match(l.textContent)) { visible = true; l.classList.add('search-hit'); } else l.classList.add('search-hide'); });
         }
       } else {
         visible = !unavailable(card) && match(card.textContent);
@@ -1016,7 +1026,8 @@ window.addEventListener('blur', () => navDragEnd(false));
       if (!any) hd.classList.add('search-hide');
     });
     none.hidden = shown.size > 0;
-    if (!shown.size) none.textContent = `No settings match “${input.value.trim()}”.`;
+    if (!shown.size) none.textContent = `No settings match “${input.value.trim()}”. Try a shorter or different word.`;
+    else { const n = root.querySelectorAll('.search-hit').length; countEl.textContent = n ? `${n} ${n === 1 ? 'setting' : 'settings'} found` : ''; }
   }
   let timer = null;
   input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 70); });
@@ -1026,19 +1037,77 @@ window.addEventListener('blur', () => navDragEnd(false));
   root.addEventListener('change', () => setTimeout(run, 0));
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f' && root.classList.contains('active')) { e.preventDefault(); input.focus(); input.select(); }
+    else if (e.key === '/' && !e.ctrlKey && !e.metaKey && !e.altKey && root.classList.contains('active') && !/^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName || '') && !document.querySelector('.fx-overlay')) { e.preventDefault(); input.focus(); input.select(); }
   });
 })();
 
 // ---- Settings categories fold: click a heading to hide or show the cards under it ----
+// Folding with an animation: the items shrink to nothing (or grow back); `commit` then sets the class that hides or shows them for good.
+// Without motion (Reduce animations, Lite mode) it is instant.
+function animateFold(items, fold, commit) {
+  items.forEach(el => { if (el._fa) { el._fa.cancel(); el._fa = null; el.style.overflow = ''; } });
+  const still = document.body.classList.contains('no-motion') || document.body.classList.contains('lite');
+  if (still || !items.length) { commit(); return; }
+  const timing = { duration: 240, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' };
+  const clean = (list) => list.forEach(el => { if (el._fa) el._fa.cancel(); el._fa = null; el.style.overflow = ''; });
+  if (fold) {
+    const vis = items.filter(el => el.offsetHeight > 0);
+    if (!vis.length) { commit(); return; }
+    let left = vis.length;
+    vis.forEach(el => {
+      const h = el.offsetHeight, mb = getComputedStyle(el).marginBottom;
+      el.style.overflow = 'hidden';
+      const a = el._fa = el.animate([{ height: h + 'px', opacity: 1, marginBottom: mb }, { height: '0px', opacity: 0, marginBottom: '0px' }], timing);
+      a.onfinish = () => { if (--left === 0) { commit(); clean(vis); } };
+    });
+    return;
+  }
+  commit();
+  items.forEach(el => {
+    const h = el.offsetHeight;
+    if (!h) return;
+    const mb = getComputedStyle(el).marginBottom;
+    el.style.overflow = 'hidden';
+    const a = el._fa = el.animate([{ height: '0px', opacity: 0, marginBottom: '0px' }, { height: h + 'px', opacity: 1, marginBottom: mb }], timing);
+    a.onfinish = () => clean([el]);
+  });
+}
 (function settingsFold() {
   const root = $('#tab-settings');
   const heads = [...root.querySelectorAll(':scope > .settings-section')];
   const under = (hd) => { const out = []; for (let n = hd.nextElementSibling; n && !n.classList.contains('settings-section'); n = n.nextElementSibling) out.push(n); return out; };
-  function setFolded(hd, folded) {
+  const chipOf = new Map(); // heading -> its tab under the search box
+  function setFolded(hd, folded, animate = false) {
     hd.classList.toggle('folded', folded);
     hd.setAttribute('aria-expanded', folded ? 'false' : 'true');
-    under(hd).forEach(n => n.classList.toggle('section-folded', folded));
+    const items = under(hd);
+    animateFold(animate ? items : [], folded, () => items.forEach(n => n.classList.toggle('section-folded', folded)));
   }
+  // Tabs under the search box, like the Personal list stats: All, then one per category. A category tab shows only that category.
+  const nameOf = (hd) => hd.querySelector('.ss-label').textContent;
+  let allChip = null;
+  function showCat(name, save = true) {
+    const all = name === 'All';
+    heads.forEach(h => { setFolded(h, !all && nameOf(h) !== name); const c = chipOf.get(h); if (c) c.classList.toggle('on', !all && nameOf(h) === name); });
+    if (allChip) allChip.classList.toggle('on', all);
+    root.dataset.stab = all ? 'All' : name;
+    if (save) setSetting('settingsTab', name);
+  }
+  const countOf = (hd) => under(hd).reduce((n, c) => n + [...c.querySelectorAll('.setting-line')].filter(l => !l.hidden && !l.closest('[hidden]')).length, 0);
+  // saved folds (the first time: only Account is open, so the categories read as a list); called once the settings are loaded
+  window.applySettingsFolds = () => {
+    const saved = appSettings.settingsTab;
+    showCat(saved === 'All' || heads.some(h => nameOf(h) === saved) ? saved : 'Account', false);
+    refreshCounts();
+  };
+  function refreshCounts() {
+    heads.forEach(hd => {
+      const n = countOf(hd), b = hd.querySelector('.ss-count'), chip = chipOf.get(hd);
+      if (b) { b.textContent = n ? String(n) : ''; b.hidden = !n; }
+      if (chip) { let c = chip.querySelector('.badge'); if (!c) { c = document.createElement('span'); c.className = 'badge'; chip.append(' ', c); } c.textContent = n ? String(n) : ''; c.hidden = !n; }
+    });
+  }
+  window.refreshSettingsCounts = refreshCounts;
   heads.forEach(hd => {
     const label = document.createElement('span');
     label.className = 'ss-label'; label.textContent = hd.textContent;
@@ -1050,28 +1119,57 @@ window.addEventListener('blur', () => navDragEnd(false));
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', 'M5 7.5l5 5 5-5');
     chev.appendChild(path);
-    hd.append(chev, label);
+    const count = document.createElement('span'); count.className = 'ss-count badge'; count.hidden = true;
+    hd.append(chev, label, count);
     hd.setAttribute('role', 'button'); hd.setAttribute('tabindex', '0'); hd.setAttribute('aria-expanded', 'true');
-    hd.addEventListener('click', () => setFolded(hd, !hd.classList.contains('folded')));
-    hd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFolded(hd, !hd.classList.contains('folded')); } });
+    hd.addEventListener('click', () => setFolded(hd, !hd.classList.contains('folded'), true));
+    hd.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setFolded(hd, !hd.classList.contains('folded'), true); } });
+  });
+  // The small heading of each group folds too (its rows are the card's other children, so rows added later fold with it)
+  const cardHead = new Map();
+  function setCardFolded(card, h, folded, animate = false) {
+    h.classList.toggle('folded', folded);
+    h.setAttribute('aria-expanded', folded ? 'false' : 'true');
+    const items = [...card.children].filter(c => c !== h);
+    animateFold(animate ? items : [], folded, () => card.classList.toggle('card-folded', folded));
+  }
+  root.querySelectorAll('.settings-card > h3').forEach(h => {
+    const card = h.parentElement;
+    const chev = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    chev.setAttribute('viewBox', '0 0 20 20'); chev.setAttribute('fill', 'none'); chev.setAttribute('stroke', 'currentColor');
+    chev.setAttribute('stroke-width', '2.4'); chev.setAttribute('stroke-linecap', 'round'); chev.setAttribute('stroke-linejoin', 'round'); chev.setAttribute('aria-hidden', 'true');
+    chev.classList.add('card-chev');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path'); path.setAttribute('d', 'M5 7.5l5 5 5-5'); chev.appendChild(path);
+    h.prepend(chev);
+    h.setAttribute('role', 'button'); h.setAttribute('tabindex', '0'); h.setAttribute('aria-expanded', 'true');
+    const toggle = () => setCardFolded(card, h, !card.classList.contains('card-folded'), true);
+    h.addEventListener('click', toggle);
+    h.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } });
+    cardHead.set(card, h);
   });
   // a row of chips under the search box: one per category, to open it and go there
   const jump = document.createElement('div'); jump.className = 'fx-listbar settings-jump'; jump.id = 'settingsJump';
   heads.forEach(hd => {
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'fx-listchip'; b.textContent = hd.querySelector('.ss-label').textContent;
-    b.addEventListener('click', () => { setFolded(hd, false); hd.scrollIntoView({ block: 'start', behavior: 'smooth' }); });
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'fx-listchip'; b.textContent = nameOf(hd);
+    b.addEventListener('click', () => { showCat(nameOf(hd)); root.scrollIntoView({ block: 'start' }); });
+    chipOf.set(hd, b);
     jump.appendChild(b);
   });
+  allChip = document.createElement('button'); allChip.type = 'button'; allChip.className = 'fx-listchip'; allChip.textContent = 'All';
+  allChip.addEventListener('click', () => { showCat('All'); root.scrollIntoView({ block: 'start' }); });
+  jump.prepend(allChip);
   const searchBox = root.querySelector('.settings-search'), searchInput = $('#settingsSearch');
   if (searchBox) searchBox.after(jump);
   if (searchInput) searchInput.addEventListener('input', () => { jump.hidden = !!searchInput.value.trim(); });
   // something inside a folded category has to be shown (a command palette result, a tour step): its category opens first
   window.unfoldSettingsFor = (el) => {
     if (!el || !el.closest) return;
-    let top = el.closest('#tab-settings > *');
+    const card = el.closest('.settings-card.card-folded');
+    if (card && cardHead.has(card)) setCardFolded(card, cardHead.get(card), false); // (a folded group opens)
+    const top = el.closest('#tab-settings > *');
     if (!top || !top.classList.contains('section-folded')) return;
     for (let n = top.previousElementSibling; n; n = n.previousElementSibling) {
-      if (n.classList.contains('settings-section')) { setFolded(n, false); return; }
+      if (n.classList.contains('settings-section')) { showCat(nameOf(n), false); return; } // (its tab opens)
     }
   };
 })();
@@ -1444,6 +1542,7 @@ function applyAppearance() {
   applyUiScale();
   applyAccentOverride();
   applyRadius();
+  if (window.hoverSound) hoverSound.refresh();
   applyDensity();
   applyListThumbs();
   applyMotion();
@@ -1493,6 +1592,7 @@ async function initSettings() {
     $('#navCompactSelect').value = appSettings.navCompact || 'off';
   }
   applyNavPlacement();
+  if (window.applySettingsFolds) window.applySettingsFolds();
   document.documentElement.classList.remove('booting');
 }
 
@@ -1713,7 +1813,7 @@ function levelNamesForSong(songId) {
 }
 
 // Plain-English reason for a request, worked out from its URL (using the already-loaded lists for names).
-function describeRequest(url) {
+function describeRequest(url, method) {
   let u;
   try { u = new URL(url); } catch { return null; }
   const p = u.pathname.replace(/^\/v2\/api/, '').replace(/\/+$/, '');
@@ -1733,6 +1833,7 @@ function describeRequest(url) {
   if (/^\/(?:aredl|arepl)\/leaderboard\/countries$/.test(p)) return `Loaded the ${list}countries leaderboard${page}`;
   if (/^\/(?:aredl|arepl)\/leaderboard$/.test(p)) return `Loaded the ${list}leaderboard${page}`;
   if (/^\/(?:aredl|arepl)\/country\//.test(p)) return `Loaded a ${list}country`;
+  if (method === 'POST' && /^\/(?:aredl|arepl)\/submissions$/.test(p)) return `Submitted a ${list}record`;
   if (/^\/(?:aredl|arepl)\/submissions\/@me$/.test(p)) return 'Loaded your submissions';
   if (/^\/(?:aredl|arepl)\/submissions\/[^/]+\/queue$/.test(p)) return 'Loaded a submission’s queue position';
   if (/^\/(?:aredl|arepl)\/profile\//.test(p)) return 'Loaded a profile';
@@ -1871,7 +1972,7 @@ function renderApiLog() {
   if (!apiLogListsDirty) return; // (the figures above are redrawn now and then; the lists only when a request was added)
   const full = apiLogFull;
   apiLogListsDirty = false; apiLogFull = false;
-  drawLogList($('#apiLogList'), apiLog, 'api', full, e => describeRequest(e.url) || 'Request', '<div class="dim">No requests yet.</div>');
+  drawLogList($('#apiLogList'), apiLog, 'api', full, e => describeRequest(e.url, e.method) || 'Request', '<div class="dim">No requests yet.</div>');
   drawLogList($('#miscLogList'), miscLog, 'misc', full, describeMisc, '<div class="dim">Nothing yet. Game server lookups, song names, YouTube searches and thumbnails, and level pictures show up here.</div>');
 }
 // One of the two lists. Drawn from scratch when asked (opening Settings, switching the log on); otherwise only the requests that arrived since are put on top.
@@ -4403,9 +4504,40 @@ function setSelectDisabled(sel, disabled) {
   const btn = sel.parentElement && sel.parentElement.querySelector('.dd-btn');
   if (btn) btn.disabled = disabled;
 }
+// Adaptive Glass starts with the picture and colours of one chosen level, until a level is opened (the setting `adaptiveStartLevel`)
+function adaptiveStartKey() {
+  const s = appSettings.adaptiveStartLevel;
+  if (!state.adaptive || !s || typeof s !== 'object') return null;
+  return picKey(s.level_id, s.vid || levelVidCache.get(String(s.level_id)) || null);
+}
+function applyAdaptiveStart() { // after the choice (or the theme) changed: shown again unless a level is open on the list
+  if (!state.adaptive) return;
+  if (state.selectedId != null && document.getElementById('tab-list').classList.contains('active')) return;
+  bgShownVid = null; setPageBackground(null);
+}
+function renderAdaptiveStart() {
+  const s = appSettings.adaptiveStartLevel, has = !!(s && typeof s === 'object');
+  $('#adaptiveStartNote').textContent = has
+    ? `Adaptive Glass starts with the picture and colours of ${s.name || `level ${s.level_id}`}, until you open a level.`
+    : 'The level whose picture and colours Adaptive Glass starts with, until you open a level. With none chosen it starts on a plain blue.';
+  $('#adaptiveStartPick').textContent = has ? 'Change level…' : 'Choose level…';
+  $('#adaptiveStartClear').hidden = !has;
+}
+$('#adaptiveStartPick').addEventListener('click', async () => {
+  const l = await fx.pickLevel({ title: 'Adaptive Glass starting level' });
+  if (!l) return;
+  let vid = levelVidCache.get(String(l.level_id)) || null;
+  if (!vid) { try { const data = await fetchLevelDetailData(l), url = findYoutubeUrl(data); vid = url ? youtubeThumbId(url) : null; if (vid) levelVidCache.set(String(l.level_id), vid); } catch { /* the picture comes from AREDL, or the colours stay the default */ } }
+  setSetting('adaptiveStartLevel', { level_id: l.level_id, mode: modeOfLevel(l), name: l.name || '', vid: vid || '' });
+  renderAdaptiveStart(); applyAdaptiveStart();
+  showToast(`Adaptive Glass starts with ${l.name || 'that level'}`);
+});
+$('#adaptiveStartClear').addEventListener('click', () => { setSetting('adaptiveStartLevel', null); renderAdaptiveStart(); if (state.adaptive && !adaptiveStartKey() && currentBgVid != null && !(state.selectedId != null)) { bgShownVid = null; setPageBackground(null); } });
 // The Adaptive Glass controls only do anything while that theme is selected.
 function updateAdaptiveControls() {
   const on = !!state.adaptive;
+  $('#adaptiveStartPick').disabled = !on; $('#adaptiveStartClear').disabled = !on;
+  renderAdaptiveStart();
   const box = document.getElementById('adaptiveCard');
   if (!box) return;
   box.classList.toggle('disabled', !on);
@@ -4617,6 +4749,7 @@ window.addEventListener('resize', () => { if (shader.cv && document.body.classLi
 
 function setPageBackground(vid) {
   if (customBg.on && !vid) vid = 'custom'; // the one chosen backdrop, unless a level has its own picture chosen (picKey decides)
+  if (!vid) vid = adaptiveStartKey(); // Adaptive Glass with no level open: the starting level's picture
   currentBgVid = vid || null;
   if (document.body.classList.contains('bg-shader')) shaderSetVid(currentBgVid);
   adaptAccent(currentBgVid);
@@ -4702,12 +4835,12 @@ function morphPanel(mutate, opts = {}) {
   PanelFx.run(document.getElementById('detailInner'), mutate, { afterMutate: () => { fitLevelFacts(); placeVideoBar(); }, ghosts: opts.ghosts });
 }
 // Writes html into a zone of the level panel with the transition.
-function setPanelHtml(zone, html) { morphPanel(() => { zone.innerHTML = html; }); }
+function setPanelHtml(zone, html) { morphPanel(() => { zone.innerHTML = html; }, { ghosts: !!zone.firstElementChild }); } // (an empty zone has nothing to fade out, so the old panel is not copied)
 // The loaded details of a level go in above the history
 function insertLevelDetails(raw) {
   const rawZone = document.getElementById('panelHistoryZone');
   if (!rawZone) return;
-  morphPanel(() => rawZone.insertAdjacentHTML('beforebegin', raw));
+  morphPanel(() => rawZone.insertAdjacentHTML('beforebegin', raw), { ghosts: false }); // (only something new is added)
 }
 
 // What stands in the video's place while a level loads: the same box the video will fill, so the page below it does not move when the video arrives.
@@ -4854,7 +4987,7 @@ function songHtmlOfLevel(level) {
   // not looked up yet: a button right here loads the name (it also fills in everywhere else the song shows)
   const loadBtn = !known && appSettings.showSongNames !== false ? `<button type="button" class="song-load" data-song-load="${escapeHtml(level.song)}" title="Look up this song’s name">Load name</button>` : '';
   // the number and its link stay on the first line; the name goes under them, at most two lines, the whole of it in the tooltip
-  return `<span class="song-main"><span class="song-id">${escapeHtml(level.song)}</span> <a class="song-link" href="https://www.newgrounds.com/audio/listen/${level.song}" target="_blank" rel="noopener" title="Open on Newgrounds">↗</a> <button type="button" class="song-more" data-song-id="${escapeHtml(level.song)}" data-song-level="${escapeHtml(level.level_id ?? '')}" data-tip="Other levels with the same song, and nongs." aria-label="More: other levels with the same song, and nongs" aria-haspopup="dialog">more</button></span>${known ? `<span class="song-known song-line" data-tip="${escapeHtml(known)}">${escapeHtml(known)}</span>` : (loadBtn ? `<span class="song-line">${loadBtn}</span>` : '')}`;
+  return `<span class="song-main"><span class="song-id copyable" data-copy="${escapeHtml(level.song)}" data-copy-label="Song ID" title="Click to copy">${escapeHtml(level.song)}</span> <a class="song-link" href="https://www.newgrounds.com/audio/listen/${level.song}" target="_blank" rel="noopener" title="Open on Newgrounds">↗</a> <button type="button" class="song-more" data-song-id="${escapeHtml(level.song)}" data-song-level="${escapeHtml(level.level_id ?? '')}" data-tip="Other levels with the same song, and nongs." aria-label="More: other levels with the same song, and nongs" aria-haspopup="dialog">more</button></span>${known ? `<span class="song-known song-line" data-tip="${escapeHtml(known)}">${escapeHtml(known)}</span>` : (loadBtn ? `<span class="song-line">${loadBtn}</span>` : '')}`;
 }
 function levelIdHtmlFor(level, multi = false) {
   const id = level.level_id == null ? '—' : `<span class="copyable" data-copy="${escapeHtml(level.level_id)}" data-copy-label="Level ID" title="Click to copy">${escapeHtml(level.level_id)}</span>`;
@@ -5218,7 +5351,7 @@ if (window.aredl.onMediaKey) window.aredl.onMediaKey((key) => {
   const qd = window.fx && fx.queueDock ? fx.queueDock() : null; // the video queue's player
   if (qd && key !== 'toggle') { fx.queueStep(key === 'next' ? 1 : -1); return; }
   const d = qd || minimisedDock();
-  if (!d) return;
+  if (!d) { if (key === 'toggle' && window.fx && fx.listenToggle) fx.listenToggle(); return; } // no video: play / pause a nong that is being listened to
   if (key === 'toggle') d.command(d.isPlaying() ? 'pauseVideo' : 'playVideo');
   else stepMinimisedResult(d, key === 'next' ? 1 : -1);
   setTimeout(updateVideoBar, 150);
@@ -5230,6 +5363,16 @@ const statusChips = new Map(); // key -> { el, sig, actions, leaving }
 const statusOn = () => appSettings.showStatusDock !== false;
 const statusDockEl = () => document.getElementById('statusDock');
 // spec: { icon: 'dot' | 'pause' | 'spin', text, sub, progress (0..1, or null for none), buttons: [{ act, label, tip }], onAct(act) }, or null to take the chip away
+// Text of a chip that is wider than its room scrolls back and forth (a chip never grows past its width)
+function setMarquee(node, str) {
+  let m = node.firstElementChild;
+  if (!m) { node.textContent = ''; m = document.createElement('span'); m.className = 'mq'; node.appendChild(m); }
+  m.textContent = str;
+  requestAnimationFrame(() => {
+    const d = Math.ceil(m.offsetWidth - node.clientWidth);
+    if (d > 2) { node.style.setProperty('--d', `${d}px`); node.style.setProperty('--t', `${(d / 28 + 3).toFixed(1)}s`); node.classList.add('marq'); } else node.classList.remove('marq');
+  });
+}
 function statusSet(key, spec, opts = {}) {
   const dock = statusDockEl();
   if (!dock) return;
@@ -5247,7 +5390,7 @@ function statusSet(key, spec, opts = {}) {
     const el = document.createElement('div');
     el.className = 'status-chip' + (opts.pending ? ' pending' : '');
     el.dataset.st = key;
-    el.innerHTML = '<span class="status-ico"></span><span class="status-text"></span><span class="status-sub"></span><span class="status-bar"><i></i></span><span class="status-btns" style="display:contents"></span>';
+    el.innerHTML = '<span class="status-ico"></span><span class="status-text"></span><span class="status-sub"></span><span class="status-bar"><i></i></span><span class="status-vol" hidden></span><span class="status-btns" style="display:contents"></span>';
     dock.appendChild(el);
     c = { el, sig: '', actions: spec.onAct || null, leaving: false, btnSig: '' };
     statusChips.set(key, c);
@@ -5257,13 +5400,21 @@ function statusSet(key, spec, opts = {}) {
   const ico = q('.status-ico'), text = q('.status-text'), sub = q('.status-sub'), bar = q('.status-bar');
   const cls = `status-ico ${spec.icon || 'dot'}`;
   if (ico.className !== cls) ico.className = cls;
-  if (text.textContent !== (spec.text || '')) text.textContent = spec.text || '';
+  if (text.textContent !== (spec.text || '') || !text.firstElementChild) setMarquee(text, spec.text || '');
   const sb = spec.sub || '';
-  if (sub.textContent !== sb) sub.textContent = sb;
+  if (sub.textContent !== sb || !sub.firstElementChild) setMarquee(sub, sb);
   sub.hidden = !sb;
   const hasBar = typeof spec.progress === 'number';
   if (bar.hidden === hasBar) bar.hidden = !hasBar;
   if (hasBar) { const w = `${Math.round(Math.min(1, Math.max(0, spec.progress)) * 100)}%`, i = bar.firstElementChild; if (i.style.width !== w) i.style.width = w; }
+  // a volume control (a speaker button that opens a slider above it): built once, so redrawing the chip never closes it
+  const vol = q('.status-vol');
+  if (spec.volume) {
+    c.volChange = spec.volume.onChange || null;
+    if (vol.hidden) { vol.hidden = false; vol.innerHTML = volumeHtml(); }
+    const v = Math.min(100, Math.max(0, Math.round(Number(spec.volume.value))));
+    if (!vol.dataset.drag) paintVolume(vol, v); // (not while it is being dragged)
+  } else if (!vol.hidden) { vol.hidden = true; vol.innerHTML = ''; vol.classList.remove('open'); c.volChange = null; }
   const bsig = (spec.buttons || []).map(b => `${b.act}:${b.label || ''}`).join('|');
   if (bsig !== c.btnSig) { // (the buttons are rebuilt only when they change, e.g. Pause to Play)
     c.btnSig = bsig;
@@ -5278,6 +5429,82 @@ document.addEventListener('click', (e) => {
   const c = statusChips.get(b.closest('.status-chip').dataset.st);
   if (c && c.actions) c.actions(b.dataset.act);
 });
+// ---- The volume control of a status chip: a speaker button; a click opens a slider above it ----
+const VOL_ICON = {
+  muted: '<path d="M3.5 8v4h3l4 3.2V4.8L6.5 8z" fill="currentColor"/><path d="M13.4 8l4 4M17.4 8l-4 4" fill="none"/>',
+  low: '<path d="M3.5 8v4h3l4 3.2V4.8L6.5 8z" fill="currentColor"/><path d="M13.2 7.6a3.6 3.6 0 0 1 0 4.8" fill="none"/>',
+  high: '<path d="M3.5 8v4h3l4 3.2V4.8L6.5 8z" fill="currentColor"/><path d="M13.2 7.6a3.6 3.6 0 0 1 0 4.8M15.5 5.4a6.6 6.6 0 0 1 0 9.2" fill="none"/>',
+};
+const volumeKind = (v) => (v <= 0 ? 'muted' : v < 50 ? 'low' : 'high');
+function volumeHtml() {
+  return `<button type="button" class="status-vbtn" data-vol-toggle aria-haspopup="true" aria-expanded="false" aria-label="Volume" data-tip="Volume"><svg viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"></svg></button>`
+    + `<span class="vol-pop" role="group" aria-label="Volume" hidden><output class="vol-out">100</output><span class="vol-track" role="slider" tabindex="0" aria-orientation="vertical" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><span class="vol-fill"></span><span class="vol-thumb"></span></span></span>`;
+}
+function paintVolume(vol, v) {
+  const track = vol.querySelector('.vol-track'), out = vol.querySelector('.vol-out'), btn = vol.querySelector('.status-vbtn');
+  track.style.setProperty('--v', `${v}%`);
+  track.setAttribute('aria-valuenow', String(v));
+  vol.dataset.v = String(v);
+  out.textContent = String(v);
+  const svg = btn.querySelector('svg'), kind = volumeKind(v);
+  if (svg.dataset.k !== kind) { svg.dataset.k = kind; svg.innerHTML = VOL_ICON[kind]; }
+  const tip = v <= 0 ? 'Volume (muted)' : `Volume (${v}%)`;
+  btn.dataset.tip = tip; btn.setAttribute('aria-label', tip);
+}
+function closeVolumePops(except) {
+  document.querySelectorAll('#statusDock .status-vol.open').forEach((vol) => {
+    if (vol === except) return;
+    vol.classList.remove('open');
+    const pop = vol.querySelector('.vol-pop'), btn = vol.querySelector('.status-vbtn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    if (pop) { if (document.body.classList.contains('no-motion') || document.body.classList.contains('lite')) pop.hidden = true; else { pop.classList.add('closing'); setTimeout(() => { if (!vol.classList.contains('open')) { pop.hidden = true; pop.classList.remove('closing'); } }, 150); } }
+  });
+}
+function setVolumeFromUser(vol, v) {
+  const c = statusChips.get(vol.closest('.status-chip').dataset.st);
+  v = Math.min(100, Math.max(0, Math.round(v)));
+  if (Number(vol.dataset.v) === v) return;
+  paintVolume(vol, v);
+  if (c && c.volChange) c.volChange(v);
+}
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('#statusDock [data-vol-toggle]');
+  if (!t) { if (!e.target.closest('#statusDock .vol-pop')) closeVolumePops(null); return; }
+  const vol = t.closest('.status-vol'), pop = vol.querySelector('.vol-pop');
+  if (vol.classList.contains('open')) { closeVolumePops(null); return; }
+  closeVolumePops(vol);
+  pop.classList.remove('closing'); pop.hidden = false;
+  vol.classList.add('open'); t.setAttribute('aria-expanded', 'true');
+  vol.querySelector('.vol-track').focus({ preventScroll: true });
+});
+// dragging the slider (a plain bar: the top is 100)
+const volFromPointer = (track, e) => { const r = track.getBoundingClientRect(); return 100 * (r.bottom - e.clientY) / r.height; };
+document.addEventListener('pointerdown', (e) => {
+  const track = e.target.closest && e.target.closest('#statusDock .vol-track');
+  if (!track || e.button !== 0) return;
+  const vol = track.closest('.status-vol');
+  e.preventDefault(); track.focus({ preventScroll: true });
+  vol.dataset.drag = '1'; track.setPointerCapture(e.pointerId);
+  setVolumeFromUser(vol, volFromPointer(track, e));
+  const move = (ev) => setVolumeFromUser(vol, volFromPointer(track, ev));
+  const up = () => { delete vol.dataset.drag; track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('pointercancel', up); };
+  track.addEventListener('pointermove', move); track.addEventListener('pointerup', up); track.addEventListener('pointercancel', up);
+});
+document.addEventListener('keydown', (e) => {
+  const track = e.target.closest && e.target.closest('#statusDock .vol-track');
+  if (!track) return;
+  const vol = track.closest('.status-vol'), v = Number(vol.dataset.v), step = e.shiftKey ? 10 : 5;
+  const next = { ArrowUp: v + step, ArrowRight: v + step, PageUp: v + 10, ArrowDown: v - step, ArrowLeft: v - step, PageDown: v - 10, Home: 0, End: 100 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault(); setVolumeFromUser(vol, next);
+});
+document.addEventListener('wheel', (e) => { // the wheel over the button or the slider changes the volume by 5
+  const vol = e.target.closest && e.target.closest('#statusDock .status-vol');
+  if (!vol) return;
+  e.preventDefault();
+  setVolumeFromUser(vol, Number(vol.dataset.v) + (e.deltaY < 0 ? 5 : -5));
+}, { passive: false });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && document.querySelector('#statusDock .status-vol.open')) { closeVolumePops(null); e.stopPropagation(); } }, true);
 function renderStatusDockSetting() {
   if (!statusOn()) { [...statusChips.keys()].forEach(k => statusSet(k, null)); return; }
   updateMiniBadge(); // (the others come back with their next progress message)
@@ -5321,6 +5548,23 @@ function statusSongBulk(p) {
 }
 if (window.aredl.onSongBulkProgress) window.aredl.onSongBulkProgress(statusSongBulk);
 if (window.aredl.songBulkStatus) window.aredl.songBulkStatus().then(statusSongBulk).catch(() => {});
+// an update that is being downloaded (Windows: electron-updater, Mac: mac-updater.js; main.js sends the progress)
+const fmtMB = (n) => `${(n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 1, minimumFractionDigits: 1 })} MB`;
+function statusUpdate(p) {
+  const draw = () => {
+    if (!p || p.state !== 'downloading') { statusSet('update', null); return; }
+    const pct = typeof p.percent === 'number' ? p.percent : null;
+    const secs = p.bytesPerSecond > 0 && p.total > p.transferred ? Math.round((p.total - p.transferred) / p.bytesPerSecond) : null;
+    statusSet('update', {
+      icon: 'spin', text: `Downloading update${p.version ? ` ${p.version}` : ''}`, progress: pct,
+      sub: pct == null ? 'Starting…' : `${Math.floor(pct * 100)}% · ${fmtMB(p.transferred)} of ${fmtMB(p.total)}${secs != null ? ` · ${statusEta(secs)}` : ''}`,
+    });
+  };
+  if (p && p.state === 'downloading') lastBgStatus.set('update', draw); else lastBgStatus.delete('update');
+  draw();
+}
+if (window.aredl.onUpdateProgress) window.aredl.onUpdateProgress(statusUpdate);
+if (window.aredl.getUpdateStatus) window.aredl.getUpdateStatus().then(statusUpdate).catch(() => {});
 // a Google Drive sync (shown only when it lasts a moment, so the quick background ones don't flash)
 let syncChipTimer = 0;
 if (window.aredl.onSyncBusy) window.aredl.onSyncBusy((busy) => {
@@ -5347,7 +5591,7 @@ function videoChipSpec(d) {
 }
 function updateMiniBadge() {
   const d = minimisedDock();
-  syncMediaKeys(d || (window.fx && fx.queueDock ? fx.queueDock() : null));
+  syncMediaKeys(d || (window.fx && fx.queueDock ? fx.queueDock() : null) || (window.fx && fx.listenActive && fx.listenActive() ? true : null)); // (a nong that is playing counts too)
   if (!d) { statusSet('video', null); return; }
   statusSet('video', videoChipSpec(d));
 }
@@ -5644,7 +5888,7 @@ function selectLevel(level, { force = false } = {}) {
   const diffHtml = diffCellHtml(level);
 
   const detailHtml = `
-    <h2 class="detail-title">${level.position != null ? `<span class="title-pos" data-fx="text" data-fx-key="title:pos">#${level.position}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span>` : ''}<span class="title-name" data-fx="text" data-fx-key="title:name">${escapeHtml(level.name)}</span>${levelToolsHtml(level, { follow: true, song: true, fxKey: 'title:tools' })}</h2>
+    <h2 class="detail-title">${level.position != null ? `<span class="title-pos" data-fx="text" data-fx-key="title:pos">#${level.position}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span>` : ''}<span class="title-name" data-fx="text" data-fx-key="title:name">${escapeHtml(level.name)}</span>${levelToolsHtml(level, { follow: true, song: true, fxKey: 'title:tools' })}<span class="wheel title-wheel" id="detailWheel" role="status" aria-label="Updating this level" aria-hidden="true"></span></h2>
     <div class="detail-inner">
       ${videoStageHtml(false)}
       <p class="detail-desc" data-fx="text" data-fx-key="desc">${desc}</p>
@@ -5688,6 +5932,9 @@ function selectLevel(level, { force = false } = {}) {
       if (cz && !cz.firstElementChild) holdZone(cz, creditsH);
       loadLevelHistory(level);
     });
+    // asked again only when the level stays open for a moment: stepping through levels quickly makes no requests for the ones passed over
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => { if (String(state.selectedId) === String(level.id) && state.multi.size < 2) refreshLevelInBackground(level); }, 600);
   };
   // A level whose data is all known opens at once. Otherwise the open level stays for a moment while the data is fetched together (at most 0.45s), so the new one
   // appears complete in one transition instead of arriving piece by piece. The first level of a blank panel just opens (its pieces fade in as they arrive).
@@ -6055,6 +6302,58 @@ function renderMultiSelection() {
 }
 
 // ---------------------------------------------------------------------------
+// A level that is opened shows what is saved, then is asked for again in the background: whatever changed (usually the position history) is put in
+// place without a reload, the video keeps playing, and the saved copy is replaced. The wheel beside the level's name shows while this runs.
+// (With “Keep level data” off everything was just asked for, so there is nothing to refresh.)
+// ---------------------------------------------------------------------------
+let levelRefreshSeq = 0, refreshTimer = 0;
+async function refreshLevelInBackground(level) {
+  if (!level || level.level_id == null || appSettings.levelCache === false) return;
+  const seq = ++levelRefreshSeq, id = level.level_id, mode = modeOfLevel(level), hKey = historyKey(level);
+  const wheel = (on) => { const w = document.getElementById('detailWheel'); if (w) w.classList.toggle('on', on); };
+  const here = () => seq === levelRefreshSeq && String(state.selectedId) === String(level.id) && state.multi.size < 2;
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  wheel(true);
+  try {
+    const api = window.aredl;
+    const [detail, history, creators] = await Promise.all([
+      api.getLevelDetail(id, mode, true).catch(() => null),
+      api.getLevelHistory(id, mode, true).catch(() => null),
+      api.getLevelCreators(id, mode, true).catch(() => null),
+    ]);
+    if (!here()) return;
+    // the details: the credits and the raw box are updated in place; the video is only touched when the video itself changed
+    if (detail) {
+      const old = detailCache.get(id);
+      detailCache.set(id, detail);
+      if (old && !same(old, detail)) {
+        rememberPublisher(detail);
+        if (findYoutubeUrl(old) !== findYoutubeUrl(detail)) insertLevelDetails(renderLevelDetail(detail));
+        else {
+          renderPanelCredits(detail);
+          const hz = document.getElementById('panelHistoryZone'), prev = hz && hz.previousElementSibling; // the box with the full response sits just above the history
+          if (prev && prev.matches('details.debug-info[data-raw]')) {
+            const wasOpen = prev.open; prev.remove();
+            insertLevelDetails(rawDetails('Full API response for this level', detail));
+            if (wasOpen && hz.previousElementSibling) hz.previousElementSibling.open = true;
+          }
+        }
+      }
+    }
+    const people = creators ? normalizeCreators(creators) : null;
+    if (people && !same(creatorsDone.get(id), people)) {
+      creatorsDone.set(id, people); creatorsCache.set(id, Promise.resolve(people));
+      if (detailCache.has(id)) renderPanelCredits(detailCache.get(id));
+    }
+    if (history && !same(historyCache.get(hKey), history)) {
+      historyCache.set(hKey, history);
+      const zone = document.getElementById('panelHistoryZone');
+      if (zone && here()) { const g = $('#historyGroup'), h = $('#historyHideOther'); drawHistory(history, (html) => setPanelHtml(zone, html), [g && g.checked, h && h.checked]); }
+    }
+  } finally { if (seq === levelRefreshSeq) wheel(false); }
+}
+
+// ---------------------------------------------------------------------------
 // Level detail (confirmed: GET /aredl/levels/{level_id} returns the full
 // record including a verification video link and resolved publisher/
 // verifier/creator names, not just the IDs the bulk list gives you).
@@ -6271,6 +6570,7 @@ function setSlotState(slot, st) {
 // iframe inside the page itself, so menus, the command palette and messages are drawn above it like above any other element.
 const dockHostKind = () => ((appSettings.videoOnLeave || 'popup') === 'popup' ? 'window' : 'page');
 function applyPlayerState(d, st) { // YouTube's reports (from a player window, or from the iframe in the page)
+  d.heardAt = Date.now(); // (the player is alive: it loaded)
   if (typeof st.time === 'number') { d.time = st.time; d.timeAt = Date.now(); }
   if (typeof st.error === 'number') { d.error = st.error; return; }
   if (typeof st.state === 'number') {
@@ -6407,7 +6707,7 @@ class VideoDock {
     this.el = el; this.frame = el.querySelector('iframe');
     this.pageHostName = 'www.youtube.com'; this.triedNoCookie = false; this.pageArgs = { autoplay: !!autoplay, time: Number(time) || 0 };
     this.frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-    this.frame.addEventListener('load', () => { el.classList.add('ready'); this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
+    this.frame.addEventListener('load', () => { this.heardAt = Date.now(); el.classList.add('ready'); this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
     document.body.appendChild(el);
     setTimeout(() => el.classList.add('ready'), 4000); // (shown anyway if the page never reports being loaded)
     this.pageSrc();
@@ -6449,10 +6749,27 @@ class VideoDock {
     if (el.classList.contains('off')) el.classList.remove('off');
   }
 
+  // A video that has said nothing a few seconds after it was asked for did not load (a slow or dropped connection, a page that never started).
+  // It is asked for again, twice at most, instead of staying blank until the level is left and opened again.
+  watchLoad(vid, autoplay, time, tries = 0) {
+    clearTimeout(this.watchTimer);
+    const since = Date.now();
+    this.watchTimer = setTimeout(() => {
+      if (!docks.has(this) || this.vid !== vid || this.error || (this.heardAt || 0) >= since) return;
+      if (tries >= 2) return;
+      this.watchLoad(vid, autoplay, this.liveTime() || time, tries + 1);
+      if (this.host === 'page') { this.pageLoad(vid, autoplay, this.liveTime() || time); if (tries === 1) { this.pageHostName = 'www.youtube-nocookie.com'; this.triedNoCookie = true; this.pageSrc(); } this.lastKey = ''; } // (the second try goes through YouTube’s other embed address)
+      else window.aredl.playerLoad({
+        id: this.id, vid, time: this.liveTime() || time, autoplay: !!autoplay, title: this.title,
+        rootCss: document.documentElement.style.cssText, bodyCss: document.body.style.cssText, bodyClass: [...document.body.classList].filter(c => c !== 'nav-editing').join(' '),
+      }).catch(() => {});
+    }, tries ? 8000 : 7000);
+  }
   load(vid, autoplay, time = 0) {
     this.vid = vid; this.error = 0;
     this.playing = false; this.stateKnown = false; this.assumePlaying = !!autoplay; this.paused = false;
     this.time = time; this.timeAt = Date.now(); this.lastKey = '';
+    this.watchLoad(vid, autoplay, time);
     if (this.host === 'page') { this.pageLoad(vid, autoplay, time); return; }
     window.aredl.playerLoad({
       id: this.id, vid, time, autoplay: !!autoplay, title: this.title,
@@ -6477,6 +6794,7 @@ class VideoDock {
   // playing, pops out into the corner at once.
   park() { this.parked = true; this.leaveSince = Date.now() - 1000; }
   destroy(replacing = false, fromWindow = false) {
+    clearTimeout(this.watchTimer);
     if (!docks.has(this)) return;
     docks.delete(this);
     if (floatCtx && floatCtx.dock === this) floatCtx = null;
@@ -7131,11 +7449,13 @@ async function pumpRecords(st, batch = 50) {
       if (st.nextPage > 1 && firstId != null && firstId === st.lastFirstId) { st.complete = true; break; }
       st.lastFirstId = firstId;
       if (st.pageSize == null) st.pageSize = items.length;
+      const oldLength = st.data.length;
       for (const it of items) st.data.push(it);
       st.nextPage++;
       pages++;
       if (items.length < st.pageSize) st.complete = true;
-      if (recState === st) { applyRecordsFilter({ keepPage: true }); renderRecordsFooter(); }
+      if (recState === st) recordsGrew(st, oldLength);
+      if (!st.complete && pages < batch) await new Promise(r => setTimeout(r, 8)); // (saved pages arrive at once: the page gets time to draw between them)
     }
   } catch (err) {
     if (st.token !== token) return;
@@ -7153,7 +7473,7 @@ document.addEventListener('click', (e) => {
 async function loadLevelRecords(level) {
   abortRecords();
   $('#recordsCol').hidden = false;
-  $('#recordsPager').innerHTML = '';
+  $('#recordsPager').innerHTML = ''; delete $('#recordsPager').dataset.total;
   $('#recordsSearch').value = '';
   const inRange = state.multi.size >= 2;
   let st = inRange ? multiRecordsCache.get(level.level_id) : null; // a level range keeps what it already loaded
@@ -7163,10 +7483,17 @@ async function loadLevelRecords(level) {
   }
   recState = st;
   recordsData = st.data;
+  // The first page is asked for once the level panel has finished changing (about 0.35 s), so the two do not compete for the same frames;
+  // the list shows its loading spinner meanwhile. Moving on to another level before that cancels it (abortRecords).
+  const first = !st.data.length && !st.complete && !st.loading;
+  if (first) st.loading = true;
   applyRecordsFilter();
   renderRecordsFooter();
   renderRecordsRaw();
-  if (!st.data.length && !st.complete) pumpRecords(st);
+  if (first) {
+    const t0 = st.token, quiet = document.body.classList.contains('no-motion') || document.body.classList.contains('lite');
+    setTimeout(() => { if (st.token !== t0 || recState !== st) return; st.loading = false; pumpRecords(st); }, quiet ? 0 : 340);
+  }
 }
 function applyRecordsFilter({ keepPage = false } = {}) {
   const terms = searchTerms($('#recordsSearch').value);
@@ -7180,6 +7507,29 @@ function applyRecordsFilter({ keepPage = false } = {}) {
   renderRecordsPage();
 }
 
+// The page buttons under the records. (Redrawn only when the number of pages changed while more records load, so a page number being typed is not wiped.)
+function drawRecordsPager(totalPages) {
+  const pager = $('#recordsPager');
+  pager.dataset.total = String(totalPages);
+  pager.innerHTML = totalPages > 1
+    ? `<button ${recordsPage <= 1 ? 'disabled' : ''} data-page="prev">Previous</button>
+       <span class="records-page-info">Page <input class="lb-page-input records-page-input" id="recordsPageInput" data-pages="${totalPages}" type="text" inputmode="numeric" autocomplete="off" value="${recordsPage}" aria-label="Go to page"> / ${totalPages}</span>
+       <button ${recordsPage >= totalPages ? 'disabled' : ''} data-page="next">Next</button>`
+    : '';
+}
+// More records arrived while the list is open. Rows of a page that was already full do not change, so then only the count, the page buttons and
+// the footer are redrawn. (Every row used to be drawn again after each of up to 50 pages, which made the app stutter right after a level opened.)
+function recordsGrew(st, oldLength) {
+  const searching = searchTerms($('#recordsSearch').value).length > 0;
+  const pageEnd = recordsPage * RECORDS_PER_PAGE;
+  if (searching || oldLength < pageEnd) { applyRecordsFilter({ keepPage: true }); renderRecordsFooter(); return; }
+  recordsFiltered = recordsData.slice(); // (the same as the data while nothing is searched)
+  const more = st && !st.complete ? '+' : '';
+  $('#recordsCount').textContent = `(${recordsData.length.toLocaleString()}${more})`;
+  const pages = Math.max(1, Math.ceil(recordsFiltered.length / RECORDS_PER_PAGE));
+  if ($('#recordsPager').dataset.total !== String(pages)) drawRecordsPager(pages);
+  renderRecordsFooter();
+}
 let recListRelease = null;
 function renderRecordsPage() {
   const totalPages = Math.max(1, Math.ceil(recordsFiltered.length / RECORDS_PER_PAGE));
@@ -7213,11 +7563,7 @@ function renderRecordsPage() {
 
   if (!recLoading && recListRelease) { recListRelease(); recListRelease = null; }
 
-  $('#recordsPager').innerHTML = totalPages > 1
-    ? `<button ${recordsPage <= 1 ? 'disabled' : ''} data-page="prev">Previous</button>
-       <span class="records-page-info">Page <input class="lb-page-input records-page-input" id="recordsPageInput" data-pages="${totalPages}" type="text" inputmode="numeric" autocomplete="off" value="${recordsPage}" aria-label="Go to page"> / ${totalPages}</span>
-       <button ${recordsPage >= totalPages ? 'disabled' : ''} data-page="next">Next</button>`
-    : '';
+  drawRecordsPager(totalPages);
 
   if (!(recState && recState.loading)) renderRecordsRaw();
 }
@@ -7557,6 +7903,30 @@ function renderHistoryTable() {
   }
 }
 
+// Draws the position history (the table and its two checkboxes) with `put(html)`; `keep` = [group, hideOther] puts the checkboxes back the way they were.
+function drawHistory(data, put, keep) {
+  const list = Array.isArray(data) ? data : (data.data || data.history || data.items || []);
+  if (!list.length) {
+    put(`<div class="section-label">Position History</div><div class="dim">No history recorded.</div>`);
+    return;
+  }
+  historyRaw = list;
+  put(`
+    <div class="section-label">Position History</div>
+    <div class="history-controls">
+      <label><input type="checkbox" id="historyGroup"> Group similar entries</label>
+      <label><input type="checkbox" id="historyHideOther"> Hide other levels' placements</label>
+    </div>
+    <table class="history-table">
+      <thead><tr><th>Position</th><th>Change</th><th>Cause</th><th>Date</th></tr></thead>
+      <tbody id="historyTableBody"></tbody>
+    </table>
+    <div id="historyRawZone" style="margin-top:8px;"></div>`);
+  if (keep) { $('#historyGroup').checked = !!keep[0]; $('#historyHideOther').checked = !!keep[1]; }
+  $('#historyGroup').addEventListener('change', renderHistoryTable);
+  $('#historyHideOther').addEventListener('change', renderHistoryTable);
+  renderHistoryTable();
+}
 async function loadLevelHistory(level) {
   const zone = document.getElementById('panelHistoryZone');
   if (!zone) return;
@@ -7571,26 +7941,7 @@ async function loadLevelHistory(level) {
     const data = cachedHistory || (state.multi.size < 2 && historyCache.get(historyKey(level))) || await fetchLevelHistory(level);
     if (state.selectedId !== level.id) { clearTimeout(spin); return; } // selection changed while this was in flight
     if (!cachedHistory && state.multi.size >= 2) multiHistoryCache.set(level.level_id, data);
-    const list = Array.isArray(data) ? data : (data.data || data.history || data.items || []);
-    if (!list.length) {
-      put(`<div class="section-label">Position History</div><div class="dim">No history recorded.</div>`);
-      return;
-    }
-    historyRaw = list;
-    put(`
-      <div class="section-label">Position History</div>
-      <div class="history-controls">
-        <label><input type="checkbox" id="historyGroup"> Group similar entries</label>
-        <label><input type="checkbox" id="historyHideOther"> Hide other levels' placements</label>
-      </div>
-      <table class="history-table">
-        <thead><tr><th>Position</th><th>Change</th><th>Cause</th><th>Date</th></tr></thead>
-        <tbody id="historyTableBody"></tbody>
-      </table>
-      <div id="historyRawZone" style="margin-top:8px;"></div>`);
-    $('#historyGroup').addEventListener('change', renderHistoryTable);
-    $('#historyHideOther').addEventListener('change', renderHistoryTable);
-    renderHistoryTable();
+    drawHistory(data, put);
   } catch (err) {
     if (state.selectedId === level.id) put(`<div class="section-label">Position History</div><div class="dim">Couldn't load history (${escapeHtml(errMsg(err))}).</div>`);
     else clearTimeout(spin);
@@ -8070,6 +8421,7 @@ wireRefreshButton('profileRefreshBtn', async () => {
   if (state.currentProfileId) return lookupProfile(state.currentProfileId);
 });
 wireRefreshButton('submissionsRefreshBtn', loadSubmissions);
+$('#submitRecordBtn').addEventListener('click', () => fx.openSubmitRecord());
 wireRefreshButton('notifRefreshBtn', loadNotifications);
 wireRefreshButton('settingsRefreshBtn', async () => { await refreshAuthStatus(); await loadApiLog(); });
 
@@ -8848,6 +9200,21 @@ document.querySelectorAll('input[type=range]').forEach(enhanceSlider);
   document.addEventListener('mousedown', hide, true);
   document.addEventListener('scroll', hide, true);
   window.addEventListener('blur', hide);
+})();
+
+// ---- a loading wheel on a button that is working in the background ----
+// A button that is disabled while something runs (its label ends in “…”, or it is marked data-busy / data-wheel) shows a small wheel until it is
+// enabled again. One watcher covers every button, so a new one only has to disable itself (and say “Loading…”, or set data-busy).
+function btnWheel(btn, on) {
+  const w = btn.querySelector(':scope > .btn-wheel');
+  if (on && !w) { const s = document.createElement('span'); s.className = 'wheel btn-wheel'; s.setAttribute('aria-hidden', 'true'); btn.prepend(s); }
+  else if (!on && w) w.remove();
+}
+(function watchBusyButtons() {
+  const sync = (b) => btnWheel(b, b.dataset.wheel === '1' || (b.disabled && b.dataset.off !== '1' && (b.dataset.busy === '1' || /…\s*$/.test(b.textContent))));
+  const owner = (n) => { const e = n && (n.nodeType === 1 ? n : n.parentElement); return e && e.closest ? e.closest('button.btn') : null; };
+  new MutationObserver((muts) => { const seen = new Set(); for (const m of muts) { const b = owner(m.target); if (b && !seen.has(b)) { seen.add(b); sync(b); } } })
+    .observe(document.body, { subtree: true, attributes: true, attributeFilter: ['disabled', 'data-busy', 'data-wheel', 'data-off'], childList: true, characterData: true });
 })();
 
 // ---- the title bar's icon and "logged in" text: shown or hidden. While reordering tabs each gets an on/off switch. ----

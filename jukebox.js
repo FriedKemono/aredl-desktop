@@ -11,6 +11,9 @@
 //     "locals": [], "youtube": [],
 //     "hosted": [ { name, unique_id, artist, path, filename, offset, url, index_id } ] }
 //
+// "filename" is optional: a song file written by an older Jukebox has no "filename" in default / hosted[] (the nong's file is then the last
+// part of its "path", which is always inside nongs/). Such a file is read and edited the way it is, and entries added to it get no "filename" either.
+//
 // Reading is always allowed. Before anything is written, the folders and the manifest are checked against exactly this
 // shape; if an update of Jukebox changed it (a field renamed, added or removed), nothing is written and the reason is shown.
 
@@ -22,8 +25,8 @@ const gd = require('./gd-songs');
 const MOD_ID = 'fleym.nongd';
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const TOP_KEYS = { default: 'object', active: 'string', locals: 'array', youtube: 'array', hosted: 'array' };
-const DEFAULT_KEYS = { name: 'string', unique_id: 'string', artist: 'string', filename: 'string', path: 'string', offset: 'number' };
-const HOSTED_KEYS = { name: 'string', unique_id: 'string', artist: 'string', path: 'string', filename: 'string', offset: 'number', url: 'string', index_id: 'string' };
+const DEFAULT_KEYS = { name: 'string', unique_id: 'string', artist: 'string', filename: 'string?', path: 'string', offset: 'number' }; // 'type?': may be missing
+const HOSTED_KEYS = { name: 'string', unique_id: 'string', artist: 'string', path: 'string', filename: 'string?', offset: 'number', url: 'string', index_id: 'string' };
 const SAFE_PART = /^[A-Za-z0-9_-]{1,80}$/;
 
 const jukeboxDir = (gdDir) => path.join(gdDir, 'geode', 'mods', MOD_ID);
@@ -34,8 +37,9 @@ const kindOf = (v) => (Array.isArray(v) ? 'array' : v === null ? 'null' : typeof
 function shapeProblems(obj, spec, where) {
   const out = [];
   if (kindOf(obj) !== 'object') return [`${where} is not an object.`];
-  for (const [k, t] of Object.entries(spec)) {
-    if (!(k in obj)) out.push(`${where} no longer has “${k}”.`);
+  for (const [k, spec1] of Object.entries(spec)) {
+    const optional = spec1.endsWith('?'), t = optional ? spec1.slice(0, -1) : spec1;
+    if (!(k in obj)) { if (!optional) out.push(`${where} no longer has “${k}”.`); }
     else if (kindOf(obj[k]) !== t) out.push(`${where}.${k} is no longer ${t === 'array' ? 'a list' : 'a ' + t}.`);
   }
   for (const k of Object.keys(obj)) if (!(k in spec)) out.push(`${where} has a new field “${k}”.`);
@@ -89,6 +93,14 @@ function readSong(gdDir, songId) {
   return { exists: true, ok: !problems.length, problems, data };
 }
 
+// The name of a nong's file inside nongs/: its "filename", or (older song files) the last part of its "path". Only a plain name is ever used,
+// and always inside Jukebox's own nongs/ folder, never the stored path itself.
+const SAFE_FILE = /^[A-Za-z0-9_.-]{1,200}$/;
+function fileOf(e) {
+  const name = typeof e.filename === 'string' && e.filename ? e.filename : (typeof e.path === 'string' ? e.path.split(/[\\/]/).pop() : '');
+  return SAFE_FILE.test(name) && !/^\.+$/.test(name) ? name : null;
+}
+
 // What the page shows: the original, the selected entry and which nongs Jukebox already has.
 function summarize(gdDir, data) {
   const dir = jukeboxDir(gdDir), d = data.default;
@@ -98,10 +110,9 @@ function summarize(gdDir, data) {
     original: { id: d.unique_id, name: d.name, artist: d.artist },
     active: data.active === d.unique_id ? { id: d.unique_id, name: d.name, artist: d.artist, isDefault: true, kind: 'default' }
       : { id: data.active, name: String(sel.e.name ?? ''), artist: String(sel.e.artist ?? ''), isDefault: false, kind: sel.kind },
-    hosted: data.hosted.map(h => ({ id: h.unique_id, hasFile: typeof h.filename === 'string' && SAFE_FILE.test(h.filename) && fs.existsSync(path.join(dir, 'nongs', h.filename)) })),
+    hosted: data.hosted.map(h => { const f = fileOf(h); return { id: h.unique_id, hasFile: !!f && fs.existsSync(path.join(dir, 'nongs', f)) }; }),
   };
 }
-const SAFE_FILE = /^[A-Za-z0-9_.-]{1,200}$/;
 
 function writeManifest(file, data) {
   const tmp = `${file}.aredl-tmp`;
@@ -142,6 +153,7 @@ function installNong({ gdDir, songId, nong, srcFile, backupDir, label, create })
   if (!gd.isMp3File(srcFile)) throw new Error('The downloaded file is not an mp3, so Jukebox was not changed.');
   const dir = jukeboxDir(gdDir), filename = `${nong.indexId}-${nong.key}.mp3`, nongPath = path.join(dir, 'nongs', filename), file = manifestFile(gdDir, songId);
   const entry = { name: String(nong.name), unique_id: nong.key, artist: String(nong.artist || ''), path: nongPath, filename, offset: Number.isFinite(nong.offset) ? nong.offset : 0, url: String(nong.url), index_id: nong.indexId };
+  if (!('filename' in data.default)) delete entry.filename; // a song file written by an older Jukebox has no filename: the entry matches it
   const i = data.hosted.findIndex(h => h.unique_id === nong.key);
   if (i >= 0) data.hosted[i] = entry; else data.hosted.push(entry);
   data.active = nong.key;
@@ -166,7 +178,8 @@ function selectEntry({ gdDir, songId, uniqueId, backupDir, label }) {
   if (uniqueId !== data.default.unique_id) {
     const h = data.hosted.find(x => x.unique_id === uniqueId);
     if (!h) throw new Error('Jukebox does not have that nong for this song.');
-    if (!SAFE_FILE.test(h.filename) || !fs.existsSync(path.join(dir, 'nongs', h.filename))) throw new Error('Jukebox’s file for that nong is missing, so it cannot be selected.');
+    const f = fileOf(h);
+    if (!f || !fs.existsSync(path.join(dir, 'nongs', f))) throw new Error('Jukebox’s file for that nong is missing, so it cannot be selected.');
   }
   data.active = uniqueId;
   if (validateManifest(data).length) throw new Error('The change would not match Jukebox’s format, so nothing was changed.');
@@ -203,11 +216,12 @@ function removeNong({ gdDir, songId, uniqueId, backupDir, label }) {
   data.hosted.splice(i, 1);
   if (data.active === uniqueId) data.active = data.default.unique_id;
   if (validateManifest(data).length) throw new Error('The change would not match Jukebox’s format, so nothing was changed.');
-  let nongPath = null; // the file name comes from the entry, never its stored path, and must be a plain name inside nongs/
-  if (typeof entry.filename === 'string' && SAFE_FILE.test(entry.filename)) {
-    const candidate = path.join(dir, 'nongs', entry.filename);
+  let nongPath = null; // only a plain file name, and always inside nongs/ (fileOf), never the stored path itself
+  const name = fileOf(entry);
+  if (name) {
+    const candidate = path.join(dir, 'nongs', name);
     let isFile = false; try { isFile = fs.statSync(candidate).isFile(); } catch { /* not there */ }
-    if (isFile && !/^\.+$/.test(entry.filename) && !usedByOtherSong(gdDir, songId, entry.filename)) nongPath = candidate;
+    if (isFile && !usedByOtherSong(gdDir, songId, name)) nongPath = candidate;
   }
   gd.snapshot({ backupDir, files: nongPath ? [file, nongPath] : [file], label, songId, kind: 'jukebox' });
   try {
@@ -220,4 +234,4 @@ function removeNong({ gdDir, songId, uniqueId, backupDir, label }) {
   return { file, deletedFile: !!nongPath };
 }
 
-module.exports = { MOD_ID, jukeboxDir, validateManifest, inspect, readSong, summarize, installNong, selectEntry, removeNong };
+module.exports = { MOD_ID, fileOf, jukeboxDir, validateManifest, inspect, readSong, summarize, installNong, selectEntry, removeNong };

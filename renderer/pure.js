@@ -317,5 +317,57 @@
     return { shared, morph, exit: oldLeft.slice(k), enter: newLeft.slice(k) };
   }
 
-  return { CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime };
+
+  // ---- A record submission (the Submit a record window; the main process checks it again before it is sent) ----
+  // The mod menu choices of the submission form, in the order the form lists them.
+  const MOD_MENUS = ['None', 'Mega Hack v9', 'Mega Hack v8', 'Mega Hack v7', 'Mega Hack v6', 'QOLMod', 'Eclipse', 'iCreate', 'Prism Menu', 'GDHM', 'GDH', 'Other (specify in notes)'];
+  const SUBMISSION_DEVICES = ['PC', 'Mobile'];
+  const SUBMISSION_LIMITS = { url: 2048, notes: 2000, customId: 2147483647 };
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  function isWebUrl(v) {
+    if (typeof v !== 'string' || v.length > SUBMISSION_LIMITS.url || /\s/.test(v)) return false;
+    try { const u = new URL(v); return (u.protocol === 'https:' || u.protocol === 'http:') && !!u.hostname && u.hostname.includes('.'); } catch { return false; }
+  }
+  // Checks the form and builds the body of POST /{aredl|arepl}/submissions.
+  // input: { mode, levelId (the level's internal id), videoUrl, device ('PC' | 'Mobile'), modMenu, customId, rawUrl, notes }
+  // Returns { ok: true, mode, body } or { ok: false, field, error } (the first problem, in the order of the form).
+  function checkSubmission(input) {
+    const i = input && typeof input === 'object' ? input : {};
+    const str = (v) => (typeof v === 'string' ? v.trim() : '');
+    const bad = (field, error) => ({ ok: false, field, error });
+    const mode = i.mode === 'platformer' ? 'platformer' : (i.mode === 'classic' ? 'classic' : null);
+    if (!mode) return bad('mode', 'Choose Classic or Platformer.');
+    const levelId = str(i.levelId);
+    if (!UUID_RE.test(levelId)) return bad('level', 'Choose the level of the completion.');
+    const videoUrl = str(i.videoUrl);
+    if (!videoUrl) return bad('video', 'Add the link to the completion video.');
+    if (!isWebUrl(videoUrl)) return bad('video', 'The completion link has to be a web address (https://…).');
+    if (!SUBMISSION_DEVICES.includes(i.device)) return bad('device', 'Choose the device the level was completed on.');
+    if (!MOD_MENUS.includes(i.modMenu)) return bad('modMenu', 'Choose the mod menu that was used.');
+    const customRaw = str(i.customId);
+    let customId = null;
+    if (customRaw) {
+      if (!/^\d{1,10}$/.test(customRaw) || Number(customRaw) < 1 || Number(customRaw) > SUBMISSION_LIMITS.customId) return bad('customId', 'The custom ID is the number of the level copy, such as 12345678.');
+      customId = Number(customRaw);
+    }
+    const rawUrl = str(i.rawUrl);
+    if (rawUrl && !isWebUrl(rawUrl)) return bad('rawUrl', 'The raw footage link has to be a web address (https://…).');
+    const notes = str(i.notes);
+    if (notes.length > SUBMISSION_LIMITS.notes) return bad('notes', `The notes can be up to ${SUBMISSION_LIMITS.notes.toLocaleString('en-US')} characters.`);
+    if (i.modMenu === 'Other (specify in notes)' && !notes) return bad('notes', 'Name the mod menu in the additional notes.');
+    return {
+      ok: true, mode,
+      body: {
+        level_id: levelId,
+        mobile: i.device === 'Mobile',
+        video_url: videoUrl,
+        mod_menu: i.modMenu,
+        custom_copy_id: customId,
+        raw_url: rawUrl || null,
+        user_notes: notes || null,
+      },
+    };
+  }
+
+  return { CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission };
 });

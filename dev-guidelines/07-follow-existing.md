@@ -31,6 +31,30 @@ Decisions made this way (1.3.0):
 | Dropdown | the custom dropdown (`enhanceSelect`), for every `<select>`, including ones added later |
 | Level name | an `a[data-jump]` link with the level preview and no tip |
 
+## Existing settings decide how new content looks and behaves
+
+Every addition or change (a window, list, card, chart, button, animation, text, request) is checked against the settings that already cover its kind of content, and obeys them. A setting is not only for the screens that existed when it was made. Before delivering, go through Settings and ask for each one: “does this new content fall under it?”
+
+| Setting | What new content has to follow |
+| --- | --- |
+| Theme, accent colour, Adaptive Glass | colours from the tokens (`--accent`, `--ov`, `--glass`…), never fixed colours; check the Light theme |
+| Corner roundness (`--radius`) | cards, boxes and panels use `var(--radius)`, `var(--radius-md)` (about 86%) or `var(--radius-sm)` (about 72%), never a fixed px radius; controls stay pills |
+| Interface size, list density | sizes in a way that scales; rows of the Demon List follow density |
+| Reduce motion, Lite mode | every animation or blur is stopped by `body.no-motion` / `body.lite` |
+| Level picture, list pictures, picture overwrites | any level picture goes through `picKey` / `picUrl` / `thumbSourceOf` |
+| Song names | any song name goes through `songLabelOf` (falls back to the ID) |
+| Relative time precision | any “x ago” goes through `formatRelativeTime` |
+| Raw API responses | every view that loads API data has a `rawDetails` box |
+| Level buttons, level previews | level buttons come from `levelToolsHtml`; level names are `a[data-jump]` |
+| Keep level data, GD level details, extended info | per-level requests go through `levelCached`; the game server is only asked while GD level details is on |
+| Status bar | anything that runs in the background is a chip made with `statusSet`; it disappears when the bar is off |
+| Media keys, Videos when you leave | new audio or video follows them |
+| Hover sounds | every new clickable thing (row, card, button, menu item) matches `HOVER_SOUND_SELECTOR` in `hover-sound.js` |
+| Request log | every outside request is logged (`miscFetch` / `logPic` / `logRequest`) |
+| Backups and sync | new settings are in `SPEC` |
+
+When a setting’s description (Settings text, `index.html`) says what it covers, the new content is added to that coverage and the description is kept true.
+
 ## New content checklist
 
 - [ ] Named the existing feature it was modelled on (in the change notes).
@@ -38,3 +62,4 @@ Decisions made this way (1.3.0):
 - [ ] Looks right next to its neighbours at the same screen size and in the Light theme.
 - [ ] Empty, one-item and many-item cases look and read like the existing ones.
 - [ ] Everything that existing features of its kind do (palette entry, tour, spotlight, sync, request log) is done.
+- [ ] Every existing setting that covers this kind of content was checked and is obeyed (table above).

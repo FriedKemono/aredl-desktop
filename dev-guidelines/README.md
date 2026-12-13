@@ -24,4 +24,5 @@ Rules that apply everywhere:
 7. **New settings are synced** (`SPEC` in `settings-transfer.js`) unless they only make sense on one computer. See `04-data.md`.
 8. **Every outside request is shown in Settings › Request log**, including YouTube searches and any other web lookups (`miscFetch` / `logPic`). See `03-patterns.md`.
 9. **Everything new on a level page has its transition.** Each new element of the level panel (single level or range) carries `data-fx` and `data-fx-key`, and every place that changes it goes through `morphPanel()`. See “Level page transitions” in `03-patterns.md`.
-10. **Read this folder first.** Start with this file, then the one for the kind of change (design → `02-design-system.md`).
+10. **Existing settings apply to new content.** Styling, behaviour and preferences that a setting covers also govern everything added or changed. See “Existing settings decide how new content looks and behaves” in `07-follow-existing.md`.
+11. **Read this folder first.** Start with this file, then the one for the kind of change (design → `02-design-system.md`).

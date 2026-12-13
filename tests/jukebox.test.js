@@ -149,3 +149,51 @@ test('deleting refuses a nong Jukebox does not have and writes nothing', () => {
   assert.equal(fs.readFileSync(manifest, 'utf8'), before);
   assert.equal(fs.existsSync(backup), false);
 });
+
+// A real manifest written by an older Jukebox (song 1266014, Tidal Wave): default and hosted[] have no "filename"; the nong's file is the end of its path.
+const oldSampleFor = () => ({
+  default: { name: 'Tidal Wave(Shiawase VIP rmx)', unique_id: 'YA1b6lszDiEfWqtb', artist: 'RunoNG', path: 'C:\\Users\\samue\\AppData\\Local\\GeometryDash\\1266014.mp3', offset: 0 },
+  active: '64f54c6ceba5efcdadf78b9c', locals: [], youtube: [],
+  hosted: [{ name: 'Shiawase (VIP)', unique_id: '64f54c6ceba5efcdadf78b9c', artist: 'Dion Timmer', path: 'C:\\Users\\samue\\AppData\\Local\\GeometryDash\\geode\\mods\\fleym.nongd\\nongs\\song-file-hub-index-64f54c6ceba5efcdadf78b9c.mp3', offset: 0, url: 'https://api.songfilehub.com/song/64f54c6ceba5efcdadf78b9c?download=true&name=1266014', index_id: 'song-file-hub-index' }],
+});
+function setupOld() {
+  const t = setup();
+  t.old = path.join(t.j, 'manifest', '1266014.json'); fs.writeFileSync(t.old, JSON.stringify(oldSampleFor()));
+  t.oldNong = path.join(t.j, 'nongs', 'song-file-hub-index-64f54c6ceba5efcdadf78b9c.mp3'); fs.writeFileSync(t.oldNong, mp3(10));
+  return t;
+}
+
+test('a song file without “filename” (older Jukebox) is accepted and its nong file is found from the path', () => {
+  const { gdDir } = setupOld();
+  assert.deepEqual(jb.validateManifest(oldSampleFor()), []);
+  const r = jb.readSong(gdDir, 1266014);
+  assert.equal(r.ok, true);
+  const s = jb.summarize(gdDir, r.data);
+  assert.deepEqual([s.original.name, s.active.name], ['Tidal Wave(Shiawase VIP rmx)', 'Shiawase (VIP)']);
+  assert.deepEqual(s.hosted, [{ id: '64f54c6ceba5efcdadf78b9c', hasFile: true }]);
+  assert.equal(jb.fileOf({ path: 'C:\\a\\b\\x-1.mp3' }), 'x-1.mp3');
+  assert.equal(jb.fileOf({ path: '/a/b/..' }), null);
+  assert.equal(jb.fileOf({ filename: '../x.mp3', path: '' }), null);
+  const bad = oldSampleFor(); bad.default.filename = 5;
+  assert.match(jb.validateManifest(bad)[0], /default\.filename is no longer a string/);
+});
+
+test('selecting, installing and deleting work on a song file without “filename” and keep its shape', () => {
+  const { gdDir, old, oldNong, src, backup } = setupOld();
+  const read = () => JSON.parse(fs.readFileSync(old, 'utf8'));
+  jb.selectEntry({ gdDir, songId: 1266014, uniqueId: 'YA1b6lszDiEfWqtb', backupDir: backup, label: 'x' });
+  assert.equal(read().active, 'YA1b6lszDiEfWqtb');
+  jb.selectEntry({ gdDir, songId: 1266014, uniqueId: '64f54c6ceba5efcdadf78b9c', backupDir: backup, label: 'x' });
+  assert.equal(read().active, '64f54c6ceba5efcdadf78b9c');
+  jb.installNong({ gdDir, songId: 1266014, nong: { ...nong, url: nong.url.replace('559803', '1266014') }, srcFile: src, backupDir: backup, label: 'x' });
+  let m = read();
+  assert.equal(m.hosted.length, 2);
+  assert.equal(m.active, nong.key);
+  assert.equal('filename' in m.hosted[1], false);
+  assert.deepEqual(jb.validateManifest(m), []);
+  const r = jb.removeNong({ gdDir, songId: 1266014, uniqueId: '64f54c6ceba5efcdadf78b9c', backupDir: backup, label: 'x' });
+  assert.equal(r.deletedFile, true);
+  assert.equal(fs.existsSync(oldNong), false);
+  m = read();
+  assert.deepEqual([m.hosted.length, m.active], [1, nong.key]);
+});

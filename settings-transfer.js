@@ -45,6 +45,11 @@ const SPEC = {
   // look
   theme:           { label: 'Theme',                   check: oneOf('default', 'amoled', 'midnight', 'ocean', 'forest', 'violet', 'glass', 'adaptive', 'crimson') },
   accentCustom:    { label: 'Accent colour',           check: (v) => (v === null ? null : hex6(v)) },
+  adaptiveStartLevel: { label: 'Adaptive Glass starting level', check: (v) => { // the level whose picture and colours Adaptive Glass starts with (null = none)
+    if (v === null) return null;
+    if (!isObj(v) || !idOk(v.level_id)) return undefined;
+    return { level_id: v.level_id, mode: modeOf(v.mode), name: typeof v.name === 'string' ? v.name.slice(0, 120) : '', vid: typeof v.vid === 'string' && /^[\w-]{0,20}$/.test(v.vid) ? v.vid : '' };
+  } },
   adaptiveTint:    { label: 'Adaptive tint strength',  check: int(0, 100) },
   adaptiveMethod:  { label: 'Adaptive colour method',  check: oneOf('gamma', 'vivid') },
   radius:          { label: 'Corner roundness',        check: int(4, 28) },
@@ -97,7 +102,11 @@ const SPEC = {
   globalPaletteKey: { label: 'Global key for the command palette', check: (v) => (typeof v === 'string' && /^(?:(?:Mod|Alt|Shift)\+){0,3}\S{1,12}$/.test(v) ? v : undefined) },
   notifyFollowed:  { label: 'Desktop notifications for followed levels', check: bool },
   notifyNewLevels: { label: 'Desktop notifications for new levels', check: bool },
-  mediaKeys:       { label: 'Media keys control a minimised video', check: bool },
+  mediaKeys:       { label: 'Media keys control a minimised video or a nong', check: bool },
+  settingsTab:     { label: 'Settings tab',            check: (v) => (typeof v === 'string' && v.length <= 40 ? v : undefined) },
+  hoverSounds:     { label: 'Hover sounds',            check: bool },
+  hoverSoundVolume:{ label: 'Hover sound volume',      check: int(0, 100) },
+  listenVolume:    { label: 'Volume of a nong being listened to', check: int(0, 100) },
   newLevelsMins:   { label: 'How often to check for new levels', check: (v) => ([15, 30, 60, 120].includes(v) ? v : undefined) },
   videoSuffixSaves:{ label: 'Saved video search suffixes', check: (v) => {
     if (!Array.isArray(v)) return undefined;

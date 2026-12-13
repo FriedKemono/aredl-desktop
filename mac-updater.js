@@ -55,7 +55,7 @@ rm -rf "$TMP"
 exit 0
 `;
 
-function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase = 'https://api.github.com', fetchImpl = fetch, tools = {}, log = console, offer = null }) {
+function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase = 'https://api.github.com', fetchImpl = fetch, tools = {}, log = console, offer = null, onProgress = null }) {
   const T = { ditto: '/usr/bin/ditto', xattr: '/usr/bin/xattr', sh: '/bin/sh', ...tools };
   const state = { checking: false, downloading: null, staged: null, spawned: false, offeredManual: null };
 
@@ -163,7 +163,13 @@ function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase 
     if (!res.ok || !res.body) throw new Error(`Download failed (${res.status})`);
     const total = Number(res.headers.get('content-length')) || rel.asset.size || 0;
     let got = 0;
-    const counter = new Transform({ transform(chunk, _enc, cb) { got += chunk.length; if (total) progress(Math.min(0.99, got / total)); cb(null, chunk); } });
+    const t0 = Date.now(), report = (force) => { // (what the status bar shows: the same numbers as the Dock icon's bar)
+      if (!onProgress) return;
+      const secs = Math.max(0.001, (Date.now() - t0) / 1000);
+      try { onProgress({ state: 'downloading', version: rel.version, percent: total ? Math.min(1, got / total) : null, transferred: got, total, bytesPerSecond: got / secs }, force); } catch { /* it is only a display */ }
+    };
+    report(true);
+    const counter = new Transform({ transform(chunk, _enc, cb) { got += chunk.length; if (total) progress(Math.min(0.99, got / total)); report(false); cb(null, chunk); } });
     await pipeline(Readable.fromWeb(res.body), counter, fs.createWriteStream(zip));
     if ((rel.asset.size || total) && got !== (rel.asset.size || total)) throw new Error('The download was incomplete');
     const out = path.join(dir, 'app');
@@ -197,6 +203,7 @@ function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase 
       const { dir, newApp } = await download(rel);
       state.staged = { version: rel.version, dir, newApp, appPath: target };
       progress(-1);
+      if (onProgress) onProgress(null, true);
       // the app shows its own notice (with the changelog); the system dialog is only used when it can't
       if (offer && offer({ version: rel.version, notes: rel.notes, install: installAndQuit })) return;
       const notes = plainNotes(rel.notes);
@@ -212,6 +219,7 @@ function createMacUpdater({ app, dialog, shell, getWindow, owner, repo, apiBase 
       if (response === 0) installAndQuit();
     } catch (err) {
       progress(-1);
+      if (onProgress) onProgress(null, true);
       log.warn('Mac update failed:', err && err.message);
     } finally {
       state.downloading = null;
