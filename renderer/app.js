@@ -233,6 +233,8 @@ function currentNavSnapshot() {
     tab,
     mode: tabModes[tab] ?? null, // the Classic / Platformer / All choice on this page
     board: tab === 'leaderboard' ? lbState.board : null,
+    lbOrder: tab === 'leaderboard' ? lbState.order : null,
+    lbCountry: tab === 'leaderboard' ? lbState.country : null,
     country: tab === 'profile' ? (state.currentCountryId ?? null) : null,
     levelId: tab === 'list' ? (state.selectedId ?? null) : null,
     range: tab === 'list' && state.multi.size >= 2 ? [...state.multi] : null,
@@ -246,6 +248,8 @@ function sameNav(a, b) {
   return a.tab === b.tab
     && (a.mode ?? null) === (b.mode ?? null)
     && (a.board ?? null) === (b.board ?? null)
+    && (a.lbOrder ?? null) === (b.lbOrder ?? null)
+    && (a.lbCountry ?? null) === (b.lbCountry ?? null)
     && (a.country ?? null) === (b.country ?? null)
     && rangeKey(a.range) === rangeKey(b.range)
     && (a.levelId ?? null) === (b.levelId ?? null)
@@ -310,7 +314,13 @@ function restoreNav(nav) {
       setTabMode(nav.tab, nav.mode, { push: false, quiet: nav.tab === 'profile' }); // (the profile reloads below)
       if (nav.tab === 'profile') { state.currentProfileId = null; state.currentCountryId = null; } // force that reload
     }
-    if (nav.tab === 'leaderboard' && nav.board && nav.board !== lbState.board) setLbBoard(nav.board, { push: false });
+    if (nav.tab === 'leaderboard') { // the board, the sorting and the country filter that entry had
+      const order = nav.lbOrder || 'TotalPoints', country = nav.lbCountry ?? null;
+      const viewChanged = order !== lbState.order || country !== lbState.country;
+      if (viewChanged) { lbState.order = order; lbState.country = country; }
+      if (nav.board && nav.board !== lbState.board) setLbBoard(nav.board, { push: false }); // (loads the list as it is now set)
+      else if (viewChanged) { lbState.data = null; lbSyncControls(); loadLeaderboard(1); }
+    }
     if (nav.tab === 'list' && nav.range && nav.range.length >= 2 && restoreRange(nav)) {
       // level range restored (which level of it was on screen, too)
     } else if (nav.tab === 'list' && nav.levelId != null) {
@@ -357,6 +367,33 @@ window.addEventListener('keydown', (e) => {
     navCommand(e.key === 'ArrowLeft' ? 'back' : 'forward');
   }
 });
+// Mac: a two-finger swipe on the trackpad goes back (fingers to the right) or forward (fingers to the left), like Chrome. A swipe arrives as a stream of
+// wheel events (and a tail of them while it coasts), so one gesture is the events with no pause of SWIPE_GAP ms between them: it goes back / forward once
+// when the fingers have moved SWIPE_DISTANCE px, and nothing more happens until the next gesture. It is left alone when it starts over a text box or over
+// something that scrolls sideways, when it is mostly vertical, and while a window (a dialog) is open.
+if (window.aredl.platform === 'darwin') {
+  const SWIPE_DISTANCE = 120, SWIPE_GAP = 160;
+  let swipe = null;
+  const scrollsSideways = (node) => {
+    for (let n = node; n && n !== document.documentElement; n = n.parentElement) {
+      if (n.scrollWidth > n.clientWidth + 1) { const ox = getComputedStyle(n).overflowX; if (ox === 'auto' || ox === 'scroll') return true; }
+    }
+    return false;
+  };
+  window.addEventListener('wheel', (e) => {
+    if (e.ctrlKey || e.metaKey) return; // a pinch or a zoom
+    if (!swipe || e.timeStamp - swipe.last > SWIPE_GAP) {
+      const t = e.target, typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
+      const dialog = document.querySelector('.fx-overlay, .modal-backdrop:not([hidden])');
+      swipe = { sum: 0, done: false, last: e.timeStamp, blocked: !!(typing || dialog || Math.abs(e.deltaY) > Math.abs(e.deltaX) || scrollsSideways(t)) };
+    }
+    swipe.last = e.timeStamp;
+    if (swipe.blocked || swipe.done) return;
+    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) * 1.5) { swipe.blocked = true; return; } // it turned into a vertical scroll
+    swipe.sum += e.webkitDirectionInvertedFromDevice === false ? e.deltaX : -e.deltaX; // > 0: the fingers move right (with "natural" scrolling the wheel is the other way round)
+    if (Math.abs(swipe.sum) >= SWIPE_DISTANCE) { swipe.done = true; navCommand(swipe.sum > 0 ? 'back' : 'forward'); }
+  }, { passive: true });
+}
 
 
 // <details> snaps open/closed with no transition of its own - animate the
@@ -455,7 +492,7 @@ function formatRelativeTime(date) {
 let appSettings = {};
 // Sliders fire dozens of times a second while you drag them; writing settings.json on every tick is wasted work,
 // so these keys are gathered up and written once the handle settles (everything else is still saved straight away).
-const SOFT_SETTING_KEYS = new Set(['recentLevels', 'radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity', 'listenVolume']);
+const SOFT_SETTING_KEYS = new Set(['recentLevels', 'radius', 'bgBlur', 'bgBright', 'adaptiveTint', 'dateDp', 'shaderSpeed', 'shaderIntensity', 'listenVolume', 'vizHeight', 'vizBars', 'vizGap', 'vizSens', 'vizSmooth', 'vizOpacity', 'vizCustom']);
 let softPatch = null, softTimer = null;
 function flushSoftSettings() {
   clearTimeout(softTimer); softTimer = null;
@@ -1543,6 +1580,7 @@ function applyAppearance() {
   applyAccentOverride();
   applyRadius();
   if (window.hoverSound) hoverSound.refresh();
+  if (window.musicViz) musicViz.refresh();
   applyDensity();
   applyListThumbs();
   applyMotion();
@@ -1831,9 +1869,15 @@ function describeRequest(url, method) {
   if ((m = p.match(/^\/(?:aredl|arepl)\/levels\/([^/]+)$/))) return `Loaded ${nameOf(m[1])}`;
   if (/^\/(?:aredl|arepl)\/changelog$/.test(p)) return `Loaded the ${list}changelog${page}`;
   if (/^\/(?:aredl|arepl)\/leaderboard\/countries$/.test(p)) return `Loaded the ${list}countries leaderboard${page}`;
-  if (/^\/(?:aredl|arepl)\/leaderboard$/.test(p)) return `Loaded the ${list}leaderboard${page}`;
-  if (/^\/(?:aredl|arepl)\/country\//.test(p)) return `Loaded a ${list}country`;
+  if (/^\/(?:aredl|arepl)\/leaderboard$/.test(p)) {
+    const by = { RawPoints: 'raw points', ExtremeCount: 'extreme count', Hardest: 'hardest level' }[q.get('order')];
+    const cc = q.get('country_filter');
+    let cn = ''; try { cn = cc ? countryName(cc) : ''; } catch { /* the country names are not loaded yet */ }
+    return `Loaded the ${list}leaderboard${by ? ` sorted by ${by}` : ''}${cc ? ` for ${cn || `country ${cc}`}` : ''}${page}`;
+  }
+  if (/^\/(?:aredl|arepl)\/profile\/country\//.test(p)) return `Loaded a ${list}country`; // (before the general profile line below)
   if (method === 'POST' && /^\/(?:aredl|arepl)\/submissions$/.test(p)) return `Submitted a ${list}record`;
+  if (/^\/(?:aredl|arepl)\/submissions\/queue$/.test(p)) return `Loaded the ${list}submission queue size`;
   if (/^\/(?:aredl|arepl)\/submissions\/@me$/.test(p)) return 'Loaded your submissions';
   if (/^\/(?:aredl|arepl)\/submissions\/[^/]+\/queue$/.test(p)) return 'Loaded a submission’s queue position';
   if (/^\/(?:aredl|arepl)\/profile\//.test(p)) return 'Loaded a profile';
@@ -2381,7 +2425,7 @@ function scrollListNearest(id) {
 // Tag filter (tri-state: neutral -> must-have (green) -> must-not-have (red))
 // ---------------------------------------------------------------------------
 const ALL_TAGS = [
-  '2.2', '2.1', '2.0', '1.9PS', '1.9', '1.8', '1.7', '1.6PS', '1.6', '1.5',
+  '2.2', '2.1', '2.0', '1.9PS', '1.9', '1.8', '1.6PS', '1.6',
   'Medium', 'Long', 'XL', 'XXL', 'XXL+', 'NONG',
   '2P', 'Circles', 'Clicksync', 'Fast-Paced', 'Timings', 'Chokepoints', 'Unbalanced', 'Learny', 'Memory',
   'High CPS', 'Gimmicky', 'Flow', 'Slow-Paced', 'Bossfight', 'Mirror', 'Nerve Control', 'Cube', 'Ship',
@@ -3862,21 +3906,31 @@ plBindTable($('#plProgress'));
 // ---------------------------------------------------------------------------
 // Leaderboard (/aredl/leaderboard) - one page at a time, 50 players per page
 // ---------------------------------------------------------------------------
-const lbState = { page: 1, data: null, loading: false, error: null, board: 'players' }; // board: players | countries
+// board: players | countries. order: how the players are sorted (Pure.LB_ORDERS). country: the ISO 3166-1 numeric code the players are filtered by, or null.
+// Order and country are kept when the Classic / Platformer dropdown changes, and they are part of what Back / forward return to.
+const lbState = { page: 1, data: null, loading: false, error: null, board: 'players', order: 'TotalPoints', country: null, seq: 0 };
 
 async function loadLeaderboard(page = lbState.page) {
   const release = holdTab($('#lbTable')); // the page keeps its height while the rows are swapped
+  const token = ++lbState.seq; // a newer choice (page, sorting, country, board) makes an older answer unwanted
   lbState.loading = true;
   lbState.error = null;
   renderLeaderboard();
+  let data = null, failure = null;
   try {
-    lbState.data = lbState.board === 'countries'
+    data = lbState.board === 'countries'
       ? await window.aredl.getCountries(page, tabModes.leaderboard)
-      : await window.aredl.getLeaderboard(page, tabModes.leaderboard);
-    lbState.page = page;
-    const raw = $('#lbRawZone'); if (raw) raw.innerHTML = lbState.data ? rawDetails(`Full API response (${lbState.board === 'countries' ? 'countries' : 'players'}, page ${page})`, lbState.data) : '';
+      : await window.aredl.getLeaderboard(page, tabModes.leaderboard, 50, lbState.order, lbState.country);
   } catch (err) {
-    lbState.error = errMsg(err);
+    failure = err;
+  }
+  if (token !== lbState.seq) { release(); return; } // (the newer load draws the page)
+  if (failure) {
+    lbState.error = errMsg(failure);
+  } else {
+    lbState.data = data;
+    lbState.page = page;
+    const raw = $('#lbRawZone'); if (raw) raw.innerHTML = lbState.data ? rawDetails(`Full API response (${lbState.board === 'countries' ? 'countries' : 'players'}${lbState.board === 'players' ? `, ${Pure.LB_ORDERS.find(o => o[0] === lbState.order)[1].toLowerCase()}${lbState.country != null ? `, country ${lbState.country}` : ''}` : ''}, page ${page})`, lbState.data) : '';
   }
   lbState.loading = false;
   renderLeaderboard();
@@ -3886,6 +3940,7 @@ async function loadLeaderboard(page = lbState.page) {
 function renderLeaderboard() {
   const table = $('#lbTable');
   const d = lbState.data;
+  lbSyncControls();
   if (lbState.loading && !d) { table.innerHTML = '<div class="state"><div class="spinner"></div>Loading…</div>'; return; }
   if (lbState.error && !d) { table.innerHTML = `<div class="state error">Couldn't load the leaderboard (${escapeHtml(lbState.error)}).</div>`; return; }
   if (!d) return;
@@ -3903,7 +3958,7 @@ function renderLeaderboard() {
   const head = ['#', 'Player', 'Points', 'Pack points', 'Extremes', 'Hardest', 'Clan', 'Other ranks'];
   const body = rows.map(r => {
     const u = r.user || {};
-    const rank = r.rank ?? 0;
+    const rank = Pure.leaderboardRank(r, lbState.order, lbState.country != null); // the rank of the chosen sorting (inside the country while one is filtered on)
     const cls = rank === 1 ? ' rank1' : rank === 2 ? ' rank2' : rank === 3 ? ' rank3' : '';
     const av = avatarUrl(u);
     const clan = clanLabel(r.clan);
@@ -3911,7 +3966,7 @@ function renderLeaderboard() {
       <span class="lb-rank"><b class="rank-badge">${rank || '—'}</b></span>
       <span class="lb-player">
         ${av ? `<img class="lb-avatar" src="${escapeHtml(av)}" alt="" loading="lazy">` : '<span class="lb-avatar ph"></span>'}
-        <span class="lb-flag">${flagLinkHtml(r.country ?? u.country, 18)}</span>
+        <span class="lb-flag">${lbFlagHtml(r.country ?? u.country)}</span>
         <a href="#" class="level-link" data-lookup-publisher="${escapeHtml(String(u.id || ''))}">${escapeHtml(personName(u) || 'Unknown')}</a>
       </span>
       <span class="lb-num strong">${escapeHtml(formatPoints(r.total_points))}</span>
@@ -3927,7 +3982,7 @@ function renderLeaderboard() {
       </span>
     </div>`;
   }).join('');
-  table.innerHTML = `<div class="lb-row lb-head">${head.map(t => `<span>${t}</span>`).join('')}</div>${body || '<div class="state">No players match.</div>'}`;
+  table.innerHTML = `<div class="lb-row lb-head">${head.map(t => `<span>${t}</span>`).join('')}</div>${body || `<div class="state">${all.length || lbState.country == null ? 'No players match.' : 'No players from this country in this list.'}</div>`}`;
 
   renderLbPager(pages, per);
 }
@@ -3939,8 +3994,52 @@ function setLbBoard(value, { push = true } = {}) {
   const sel = document.getElementById('lbBoard');
   if (sel && sel.value !== value) sel.value = value;
   $('#lbSearch').placeholder = value === 'countries' ? 'Search countries' : 'Search this page';
+  lbSyncControls();
   loadLeaderboard(1);
   if (push) pushNavState();
+}
+// The sorting and the country filter apply to the players board only: the sorting dropdown and the filter row are shown there and nowhere else.
+function lbSyncControls() {
+  const players = lbState.board === 'players';
+  const order = document.getElementById('lbOrder');
+  if (order) {
+    if (order.value !== lbState.order) order.value = lbState.order;
+    const dd = order.closest('.dd'); if (dd) dd.style.display = players ? '' : 'none';
+  }
+  const on = players && lbState.country != null;
+  const bar = document.getElementById('lbFilters');
+  if (!bar) return;
+  bar.hidden = !on;
+  if (on) $('#lbCountryChip').innerHTML = `${countryFlagHtml(lbState.country, 16)}<span>${escapeHtml(countryName(lbState.country) || `Country ${lbState.country}`)}</span>`;
+}
+// Sort the players another way and / or filter them by one country (null = everyone); both start the list again from page 1.
+function setLbView({ order = lbState.order, country = lbState.country } = {}, { push = true } = {}) {
+  const nextOrder = Pure.LB_ORDERS.some(o => o[0] === order) ? order : 'TotalPoints';
+  const nextCountry = Number.isInteger(country) && country > 0 ? country : null;
+  const changed = nextOrder !== lbState.order || nextCountry !== lbState.country;
+  lbState.order = nextOrder;
+  lbState.country = nextCountry;
+  lbSyncControls();
+  if (!changed) return;
+  lbState.data = null;
+  loadLeaderboard(1);
+  if (push) pushNavState();
+}
+// A country as the number the leaderboard filters by (ISO 3166-1 numeric); the lists send it as that number, but a letter code is turned into one too.
+function toNumericCountry(code) {
+  if (code == null || code === '') return null;
+  const s = String(code).trim();
+  if (/^\d+$/.test(s)) { const n = Number(s); return n > 0 && n < 1000 ? n : null; }
+  const a2 = toAlpha2(s);
+  const hit = a2 && Object.keys(ISO_NUMERIC_TO_ALPHA2).find(k => ISO_NUMERIC_TO_ALPHA2[k] === a2);
+  return hit ? Number(hit) : null;
+}
+// A player's flag on the leaderboard: it filters the list by that country (the countries board and other pages still open the country's page).
+function lbFlagHtml(code) {
+  const flag = countryFlagHtml(code, 18);
+  const num = toNumericCountry(code);
+  if (!flag || num == null) return flag;
+  return `<a href="#" class="flag-link" data-lb-country="${num}" title="Show only players from this country">${flag}</a>`;
 }
 // A page-number box: only digits can be typed, and the number is held between 1 and the last page while typing
 // (typing a 9 in a 6-page list gives 6). An empty box is fine until it is left or Enter is pressed.
@@ -4010,6 +4109,7 @@ function renderCountriesBoard(d) {
   renderLbPager(pages, per);
 }
 $('#lbSearch').addEventListener('input', renderLeaderboard);
+$('#lbCountryClear').addEventListener('click', () => setLbView({ country: null }));
 $('#lbRefreshBtn').addEventListener('click', () => loadLeaderboard(lbState.page));
 $('#lbPager').addEventListener('click', (e) => {
   const b = e.target.closest('[data-lb-page]');
@@ -4275,6 +4375,8 @@ document.addEventListener('click', (e) => {
     $('#profileLookup').value = link.dataset.lookupPublisher;
     lookupProfile(link.dataset.lookupPublisher);
   }
+  const lbFlag = e.target.closest('[data-lb-country]'); // a flag on the players board: show only that country's players
+  if (lbFlag) { e.preventDefault(); setLbView({ country: Number(lbFlag.dataset.lbCountry) }); return; }
   const country = e.target.closest('[data-country]'); // a flag or country name: open that country in the profile
   if (country) {
     e.preventDefault();
@@ -5390,7 +5492,7 @@ function statusSet(key, spec, opts = {}) {
     const el = document.createElement('div');
     el.className = 'status-chip' + (opts.pending ? ' pending' : '');
     el.dataset.st = key;
-    el.innerHTML = '<span class="status-ico"></span><span class="status-text"></span><span class="status-sub"></span><span class="status-bar"><i></i></span><span class="status-vol" hidden></span><span class="status-btns" style="display:contents"></span>';
+    el.innerHTML = '<span class="status-ico"></span><span class="status-text"></span><span class="status-sub"></span><span class="status-bar"><i></i></span><span class="status-seek" hidden></span><span class="status-vol" hidden></span><span class="status-btns" style="display:contents"></span>';
     dock.appendChild(el);
     c = { el, sig: '', actions: spec.onAct || null, leaving: false, btnSig: '' };
     statusChips.set(key, c);
@@ -5407,6 +5509,13 @@ function statusSet(key, spec, opts = {}) {
   const hasBar = typeof spec.progress === 'number';
   if (bar.hidden === hasBar) bar.hidden = !hasBar;
   if (hasBar) { const w = `${Math.round(Math.min(1, Math.max(0, spec.progress)) * 100)}%`, i = bar.firstElementChild; if (i.style.width !== w) i.style.width = w; }
+  // a seek bar (the time so far, a bar to click or drag, the length): built once, so redrawing the chip never interrupts a drag
+  const seek = q('.status-seek');
+  if (spec.seek) {
+    c.seekChange = spec.seek.onSeek || null;
+    if (seek.hidden) { seek.hidden = false; seek.innerHTML = seekHtml(); }
+    paintSeek(seek, Number(spec.seek.pos), Number(spec.seek.dur), Number(spec.seek.buf));
+  } else if (!seek.hidden) { seek.hidden = true; seek.innerHTML = ''; delete seek.dataset.drag; c.seekChange = null; }
   // a volume control (a speaker button that opens a slider above it): built once, so redrawing the chip never closes it
   const vol = q('.status-vol');
   if (spec.volume) {
@@ -5428,6 +5537,76 @@ document.addEventListener('click', (e) => {
   if (!b) return;
   const c = statusChips.get(b.closest('.status-chip').dataset.st);
   if (c && c.actions) c.actions(b.dataset.act);
+});
+// ---- The seek bar of a status chip (a nong that is playing): the time so far, a bar to click or drag, and the length ----
+// A click or a drag on the bar skips to that place when it is let go; the arrow keys skip 5 s (Shift: 15 s), Page Up / Page Down 30 s, Home and End go to the ends.
+// A file whose length is not known cannot be skipped through: the bar is greyed out and cannot be used.
+function seekHtml() {
+  return '<span class="seek-cur">0:00</span><span class="seek-track" role="slider" tabindex="0" aria-label="Position in the song" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" data-tip="Click or drag to skip to a place in the song"><span class="seek-buf"></span><span class="seek-fill"></span><span class="seek-thumb"></span></span><span class="seek-dur">--:--</span>';
+}
+function paintSeek(seek, pos, dur, buf) { // buf: 0..1, how much of the song has downloaded (the lighter bar behind the played part)
+  const track = seek.querySelector('.seek-track'), cur = seek.querySelector('.seek-cur'), len = seek.querySelector('.seek-dur');
+  if (!track) return;
+  track.style.setProperty('--b', `${((Number.isFinite(buf) ? Math.min(1, Math.max(0, buf)) : 0) * 100).toFixed(2)}%`); // (also while it is dragged)
+  const ok = Number.isFinite(dur) && dur > 0;
+  seek.dataset.dur = ok ? String(dur) : '0';
+  if (seek.dataset.drag) return; // (while it is dragged the bar follows the pointer, not the song)
+  const p = ok && Number.isFinite(pos) ? Math.min(1, Math.max(0, pos / dur)) : 0;
+  seek.dataset.pos = String(ok && Number.isFinite(pos) ? pos : 0);
+  seek.classList.toggle('disabled', !ok);
+  track.setAttribute('aria-disabled', ok ? 'false' : 'true');
+  track.tabIndex = ok ? 0 : -1;
+  track.style.setProperty('--p', `${(p * 100).toFixed(2)}%`);
+  track.setAttribute('aria-valuemax', String(Math.round(ok ? dur : 0)));
+  track.setAttribute('aria-valuenow', String(Math.round(ok && Number.isFinite(pos) ? pos : 0)));
+  const tip = ok ? 'Click or drag to skip to a place in the song' : 'The length of this file is not known, so it cannot be skipped through';
+  if (track.dataset.tip !== tip) track.dataset.tip = tip;
+  const a = Pure.clockText(ok && Number.isFinite(pos) ? pos : 0), b = Pure.clockText(ok ? dur : NaN);
+  if (cur.textContent !== a) cur.textContent = a;
+  if (len.textContent !== b) len.textContent = b;
+}
+function seekCommit(seek, seconds) {
+  const c = statusChips.get(seek.closest('.status-chip').dataset.st), dur = Number(seek.dataset.dur);
+  if (!dur) return;
+  const t = Math.min(dur, Math.max(0, seconds));
+  paintSeek(seek, t, dur); // (it moves at once; the song's own position follows a moment later)
+  if (c && c.seekChange) c.seekChange(t);
+}
+const seekFromPointer = (track, e) => { const r = track.getBoundingClientRect(); return Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); };
+document.addEventListener('pointerdown', (e) => {
+  const track = e.target.closest && e.target.closest('#statusDock .seek-track');
+  if (!track || e.button !== 0) return;
+  const seek = track.closest('.status-seek'), dur = Number(seek.dataset.dur);
+  e.preventDefault();
+  if (!dur) return; // (greyed out: nothing to do)
+  track.focus({ preventScroll: true });
+  track.setPointerCapture(e.pointerId);
+  const show = (ev) => {
+    const f = seekFromPointer(track, ev);
+    track.style.setProperty('--p', `${(f * 100).toFixed(2)}%`);
+    seek.querySelector('.seek-cur').textContent = Pure.clockText(f * dur);
+    return f;
+  };
+  seek.dataset.drag = '1'; seek.classList.add('dragging');
+  let f = show(e);
+  const move = (ev) => { f = show(ev); };
+  const end = (commit) => {
+    track.removeEventListener('pointermove', move); track.removeEventListener('pointerup', up); track.removeEventListener('pointercancel', cancel);
+    delete seek.dataset.drag; seek.classList.remove('dragging');
+    if (commit) seekCommit(seek, f * dur);
+  };
+  const up = () => end(true), cancel = () => end(false);
+  track.addEventListener('pointermove', move); track.addEventListener('pointerup', up); track.addEventListener('pointercancel', cancel);
+});
+document.addEventListener('keydown', (e) => {
+  const track = e.target.closest && e.target.closest('#statusDock .seek-track');
+  if (!track) return;
+  const seek = track.closest('.status-seek'), dur = Number(seek.dataset.dur), pos = Number(seek.dataset.pos) || 0;
+  if (!dur) return;
+  const step = e.shiftKey ? 15 : 5;
+  const next = { ArrowRight: pos + step, ArrowUp: pos + step, PageUp: pos + 30, ArrowLeft: pos - step, ArrowDown: pos - step, PageDown: pos - 30, Home: 0, End: dur }[e.key];
+  if (next === undefined) return;
+  e.preventDefault(); seekCommit(seek, next);
 });
 // ---- The volume control of a status chip: a speaker button; a click opens a slider above it ----
 const VOL_ICON = {
@@ -8339,7 +8518,7 @@ function profileModeChanged() {
   if (state.currentProfileId) return lookupProfile(state.currentProfileId);
 }
 
-// ---- A country, from /aredl/country/{id} or /arepl/country/{id} ----
+// ---- A country, from /aredl/profile/country/{id} or /arepl/profile/country/{id} ----
 const countryName = (code) => {
   const a2 = toAlpha2(code);
   if (!a2) return '';
@@ -8773,6 +8952,7 @@ function renderSubmissions() {
             <span class="tag status-tag">${escapeHtml(status)}</span>
             ${tabModes.submissions === 'all' && im === 'platformer' ? '<span class="tag">Platformer</span>' : ''}
             <span class="tag" id="squeue-${i}">Queue …</span>
+            ${Pure.isWaitingSubmission(status) ? `<span class="tag" id="seta-${i}">ETA …</span>` : ''}
             ${created ? `<span class="dim-inline">${escapeHtml(new Date(created).toLocaleDateString())} · ${escapeHtml(formatRelativeTime(new Date(created)))}</span>` : ''}
           </div>
         </div>
@@ -8789,19 +8969,46 @@ function renderSubmissions() {
 }
 
 // Confirmed endpoint: GET /aredl/submissions/{submissionID}/queue
+// The ETA of a submission that is still waiting: the server's own, when its answer has one; otherwise worked out from how fast the place has moved while
+// the app watched it (the places are kept per submission in the setting subQueueSamples, which stays on this computer).
+let subSamples = null, subSamplesTimer = null;
+function saveSubSamples() {
+  clearTimeout(subSamplesTimer);
+  subSamplesTimer = setTimeout(() => setSetting('subQueueSamples', subSamples), 600);
+}
 async function attachSubmissionQueue(item, i) {
   const id = item.id ?? item.submission_id ?? item.submissionId;
   const el = document.getElementById(`squeue-${i}`);
-  if (id == null) { el?.remove(); return; }
+  const etaEl = () => document.getElementById(`seta-${i}`);
+  if (id == null) { el?.remove(); etaEl()?.remove(); return; }
   try {
     const data = await window.aredl.getSubmissionQueue(id, subMode(item));
-    const pos = (typeof data === 'number') ? data : (data.position ?? data.queue_position ?? data.rank ?? null);
+    const pos = Pure.queuePosition(data);
     const el2 = document.getElementById(`squeue-${i}`);
     if (!el2) return;
     if (pos != null) el2.textContent = `Queue #${pos}`;
     else el2.remove();
+    const eta = etaEl();
+    if (!eta) return;
+    if (pos == null) { eta.remove(); return; }
+    if (!subSamples) subSamples = (appSettings.subQueueSamples && typeof appSettings.subQueueSamples === 'object') ? { ...appSettings.subQueueSamples } : {};
+    const key = String(id), now = Date.now();
+    subSamples[key] = Pure.addQueueSample(subSamples[key], now, pos);
+    const live = new Set(submissionsData.map(x => String(x.id ?? x.submission_id ?? x.submissionId)));
+    Object.keys(subSamples).forEach(k => { if (!live.has(k)) delete subSamples[k]; }); // only what is still waiting is kept
+    saveSubSamples();
+    const server = Pure.serverEta(data, now);
+    const ms = server != null ? server : Pure.queueEta(subSamples[key], now);
+    if (ms != null) {
+      eta.textContent = `ETA ${Pure.formatEta(ms)}`;
+      eta.setAttribute('data-tip', server != null ? 'Estimated by AREDL' : 'Estimated from how fast this submission’s place has moved while the app was open');
+    } else {
+      eta.textContent = 'ETA: measuring';
+      eta.setAttribute('data-tip', 'Worked out from how fast the place moves. It needs the place to go down over at least 10 minutes while the app is open, so refresh this list later.');
+    }
   } catch {
     document.getElementById(`squeue-${i}`)?.remove();
+    etaEl()?.remove();
   }
 }
 
@@ -9061,6 +9268,14 @@ addModeSelect('leaderboard', () => { lbState.data = null; loadLeaderboard(1); })
   board.innerHTML = '<option value="players">Players</option><option value="countries">Countries</option>';
   first.after(board);
   board.addEventListener('change', () => setLbBoard(board.value));
+  const order = document.createElement('select'); // how the players are sorted (not used by the countries board)
+  order.className = 'mode-select';
+  order.id = 'lbOrder';
+  order.setAttribute('aria-label', 'Sort the leaderboard by');
+  order.innerHTML = Pure.LB_ORDERS.map(([value, label]) => `<option value="${value}">${label}</option>`).join('');
+  order.value = lbState.order;
+  board.after(order);
+  order.addEventListener('change', () => setLbView({ order: order.value }));
 }
 
 document.querySelectorAll('select').forEach(enhanceSelect);

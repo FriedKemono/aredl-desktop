@@ -293,6 +293,8 @@
   // A changelog item can point at one of these (4th value, releases.js). The What's new window then offers
   // "Show me", and the same card and spotlight as the tour point at the new thing. Same fields as a tour step.
   // Every id used in releases.js must exist here (tests/releases.test.js checks it).
+  // the play button of the Original row in the open song menu
+  const originalPlay = () => { const row = [...document.querySelectorAll('.fx-modal.songmenu .fx-nongrow')].find(r => [...r.querySelectorAll('.fx-chip')].some(c => c.textContent === 'Original')); return row ? row.querySelector('.nong-icon') : null; };
   const SPOTLIGHTS = {
     'diff-examples': {
       tab: 'list',
@@ -314,12 +316,48 @@
       title: 'Starting level',
       body: 'Choose the level whose picture and colours Adaptive Glass starts with, until you open a level. It only applies while the Adaptive Glass theme is selected.',
     },
+    'original-song-play': {
+      tab: 'list',
+      needsLevels: true,
+      noScroll: true,
+      when: () => (state.levels || []).some(l => Number(l.song) >= 1 && Number(l.song) <= 9999999),
+      before: async () => {
+        await waitFor(() => q('#list .list-row'));
+        if (state.selectedId == null && state.filtered && state.filtered[0] && typeof selectLevel === 'function') selectLevel(state.filtered[0]);
+        const usable = (l) => l && Number(l.song) >= 1 && Number(l.song) <= 9999999;
+        const open = state.selectedId != null ? (state.levels || []).find(l => l.id === state.selectedId) : null;
+        const l = usable(open) ? open : (state.levels || []).find(usable);
+        if (l && typeof fx !== 'undefined' && fx.openSongLevels) fx.openSongLevels(l.song, l.level_id);
+        await waitFor(() => originalPlay(), 6000);
+        await sleep(250);
+      },
+      after: () => { if (typeof fx !== 'undefined' && fx.closeModal) fx.closeModal(); },
+      target: () => originalPlay() || q('.fx-modal.songmenu') || q('.fx-modal'),
+      side: 'left',
+      title: 'Listen to the original song',
+      body: 'The <b>Original</b> row of the song menu has a play button too. It downloads the song’s own file, plays it here, and deletes the file when the playback stops.',
+    },
+    'export-tags': {
+      tab: 'settings',
+      target: '#levelTagExport',
+      side: 'left',
+      title: 'Export tags',
+      body: 'This button saves a file with every tag id found in the saved level lists, together with its name and category. It is only shown while <b>Show raw API responses</b> is on.',
+    },
     'submit-record': {
       tab: 'submissions',
       target: '#submitRecordBtn',
       side: 'bottom',
       title: 'Submit a record',
       body: 'This button opens the record submission form: the level, the completion link, the device and the mod menu. A moderator checks the record, and it then shows in this list.',
+    },
+    'submission-eta': {
+      tab: 'submissions',
+      before: async () => { await waitFor(() => q('#submissionsList .submission-card') || q('#submissionsState'), 4000); },
+      target: () => q('#submissionsList [id^="seta-"]') || q('#submissionsList .submission-card') || q('#submissionsState') || q('#submitRecordBtn'),
+      side: 'bottom',
+      title: 'Submission ETA',
+      body: 'A submission that is still waiting shows an ETA beside its queue place. It starts as “measuring” and becomes an estimate once the place has moved while the app was open.',
     },
     'level-runs': {
       tab: 'personal',
@@ -481,6 +519,49 @@
       side: 'left',
       title: 'Volume and Back',
       body: 'While a nong from the song menu plays, its chip in the status bar has a speaker button that opens a volume slider, and a Back button that returns to the song menu. The status bar setting is shown here.',
+    },
+    'leaderboard-sort': {
+      tab: 'leaderboard',
+      before: async () => {
+        if (lbState.board !== 'players') setLbBoard('players', { push: false });
+        await waitFor(() => { const o = q('#lbOrder'); const dd = o && o.closest('.dd'); return dd && dd.offsetParent; }, 1500);
+      },
+      target: () => { const o = q('#lbOrder'); return (o && o.closest('.dd')) || q('#tab-leaderboard .title-actions'); },
+      side: 'bottom',
+      title: 'Sort the leaderboard',
+      body: 'This dropdown sorts the players by total points, raw points, extreme count or hardest level. The # column shows the rank for the chosen sorting.',
+    },
+    'leaderboard-whatif': {
+      tab: 'leaderboard',
+      target: () => q('#lbWhatIfBtn'),
+      side: 'bottom',
+      title: 'What if… on the leaderboard',
+      body: 'Opens the points what-if with the list, sorting and country that the leaderboard is showing. Rank by and Country can be changed in the window.',
+    },
+    'leaderboard-country': {
+      tab: 'leaderboard',
+      before: async () => {
+        if (lbState.board !== 'players') setLbBoard('players', { push: false });
+        await waitFor(() => q('#lbTable .lb-row:not(.lb-head) .lb-flag'), 3000);
+      },
+      target: () => q('#lbTable .lb-row:not(.lb-head) .lb-flag') || q('#lbTable'),
+      side: 'right',
+      title: 'Filter by country',
+      body: 'Click a player’s flag to show only the players from that country. The Clear country filter button at the top of the list removes the filter.',
+    },
+    'music-visualizer': {
+      tab: 'settings',
+      target: () => q('#vizCard'),
+      side: 'left',
+      title: 'Music visualizer',
+      body: 'Draws the sound of a nong or original song that is being listened to along the bottom of the app. It is off by default. The style, size, colour and response are set here.',
+    },
+    'nong-seek': {
+      tab: 'settings',
+      target: () => { const v = q('#statusDock .status-seek:not([hidden])'); return v ? v.closest('.status-chip') : (q('#statusDockToggle') && q('#statusDockToggle').closest('.setting-line')); },
+      side: 'left',
+      title: 'Seek bar',
+      body: 'While a nong from the song menu plays, its chip in the status bar has a bar with the time so far and the length of the song. Click or drag it to skip to another place. The lighter bar behind the played part shows how much of the song has downloaded. The status bar setting is shown here.',
     },
     'hover-sounds': {
       tab: 'settings',

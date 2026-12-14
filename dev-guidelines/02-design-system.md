@@ -113,6 +113,7 @@ A theme is an entry in `THEMES` (`app.js`) with the colours in the token table; 
 - **Queue window:** `.queue-list` of `.fx-manage-row`; the row that is playing gets `.playing` (accent-soft fill, 10px radius).
 - **“Show me” button:** `.wn-show` (`.btn.btn-ghost.small-btn`) sits at the end of a changelog item in the What’s new window; the window’s footer holds Got it (filled) and Show me what’s new (ghost), left-aligned with an 8px gap.
 - **Update notice / list window:** `.upd-list` of `.upd-item` cards (glass fill, 10px radius, bold title, `.upd-kind` label); `.pack-view-top` + `.pack-level-list` is the shared look for windows that list levels (pack view, difficulty list, last shown levels).
+- **Seek bar of a status chip:** `.status-seek` (time so far in `--mono` 11px, a 120px `.seek-track` with a 4px rail, `--accent` fill and a round thumb that shows on hover, focus or drag, the length); greyed out (`.disabled`, 45%) when the length is not known. Used by the Listen chip.
 - **Floating bars at the bottom:** `.idle-offer` (idle screen result) and the status bar `#statusDock` (chips for a minimised or paused video, downloads, a sync) are rounded pills on `--panel`, fixed to the bottom centre / right, 20–22px from the edge. Chips sit side by side and pop up / down from the bottom.
 - **Banner rows:** `.completed-banner` (a level; `--bg-thumb` is its picture, class `has-bg`), `.pack-banner` / `.pack-card` (a pack; `--pack-bg` is the tier colour), `.submission-card`.
 - **GD level details card:** `.gd-details` (glass fill, `--radius`, 14px / 18px padding) under a level’s facts: `.gd-head` (accent uppercase `.gd-title`, the rate on the right), `.gd-stats` (four `.gd-stat` columns with thin dividers, `.stat-label` over a 17px `.gd-value`), `.gd-desc` after a top border. The rate name has the rate’s colour as its text outline (`-webkit-text-stroke` with `paint-order: stroke fill`, colour from `Pure.GD_RATES`).
@@ -145,6 +146,7 @@ Attempt ranges (`attemptRanges`) suit hard levels: 0–1k, 1–2.5k, 2.5–5k, 5
 | inside a tab (sticky headers, result lists, the tab menu panel) | 3–30 |
 | video player in the page (`#dockTemplate`) | 950 |
 | menu button list beside the side bar | 5000 |
+| music visualizer (`#vizCanvas`, along the bottom, never takes clicks) | 8000 |
 | status bar (`.status-dock`), Lite mode offer (`.perf-nudge`) | 9000 |
 | classic toast `#toast` | 10000 |
 | dropdown menus (`.dd-menu`), context menu (`.ctx-menu`), search-suffix pop (`.suffix-pop`) | 10001 |

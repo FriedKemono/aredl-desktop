@@ -95,11 +95,26 @@
     const m = openModal({ title: 'Record submission', wide: true, persistent: true, onClose: () => closeMenu() });
     const fields = {}; // name -> { input, label } (for the error mark)
 
+    // how many submissions are waiting (asked once a minute at most per list, and logged like every request)
+    const queueLine = el('div', 'fx-note small sub-queue'); queueLine.hidden = true;
+    const queueCache = fx.submitQueueCache || (fx.submitQueueCache = new Map());
+    const paintQueue = async () => {
+      const mode = f.mode, hit = queueCache.get(mode);
+      queueLine.hidden = true;
+      let n = hit && Date.now() - hit.t < 60000 ? hit.n : undefined;
+      if (n === undefined) {
+        try { n = Pure.queueTotal(await window.aredl.getSubmissionsQueue(mode)); } catch { n = null; }
+        queueCache.set(mode, { t: Date.now(), n });
+      }
+      if (mode !== f.mode || !queueLine.isConnected || n == null) return;
+      queueLine.textContent = `There ${n === 1 ? 'is' : 'are'} currently ${n.toLocaleString('en-US')} ${n === 1 ? 'submission' : 'submissions'} in the queue.`;
+      queueLine.hidden = false;
+    };
     // Classic / Platformer
     const bar = el('div', 'fx-listbar'); bar.setAttribute('role', 'tablist');
     const chips = MODES.map(md => {
       const b = el('button', 'fx-listchip', modeLabel(md)); b.type = 'button'; b.setAttribute('role', 'tab');
-      b.addEventListener('click', () => { if (sending || f.mode === md) return; f.mode = md; f.level = null; closeMenu(); paintMode(); paintLevel(); clearError(); });
+      b.addEventListener('click', () => { if (sending || f.mode === md) return; f.mode = md; f.level = null; closeMenu(); paintMode(); paintLevel(); clearError(); paintQueue(); });
       bar.appendChild(b); return b;
     });
     const paintMode = () => chips.forEach((b, i) => { const on = MODES[i] === f.mode; b.classList.toggle('on', on); b.setAttribute('aria-selected', on ? 'true' : 'false'); });
@@ -250,8 +265,8 @@
     }
     submit.addEventListener('click', send);
 
-    m.body.append(bar, form, err, guide, actions);
-    paintMode(); paintLevel();
+    m.body.append(queueLine, bar, form, err, guide, actions);
+    paintMode(); paintLevel(); paintQueue();
     if (!levelsOf(f.mode).length) ensureLevels(f.mode).catch(() => {});
     setTimeout(() => levelBtn.focus(), 30);
   };
@@ -516,6 +531,7 @@
         ['notifyNewLevels', 'Desktop notifications for new levels', () => appSettings.notifyNewLevels === true, 'desktop notifications new levels'],
         ['mediaKeys', 'Media keys', () => appSettings.mediaKeys !== false, 'media keys play pause next previous'],
         ['hoverSounds', 'Hover sounds', () => appSettings.hoverSounds === true, 'hover sounds tick sound audio click mouse'],
+        ['vizOn', 'Music visualizer', () => appSettings.vizOn === true, 'music visualizer sound spectrum equalizer bars nong song audio'],
         ['showSongNames', 'Song names', () => appSettings.showSongNames !== false, 'show song names'],
         ['gdDetailsToggle', 'GD level details', () => appSettings.gdDetails !== false, 'gd level details length objects downloads likes rate description'],
         ['gdExtendedToggle', 'Extended level info', () => appSettings.gdExtended === true, 'extended level info creator stars copied from uploaded updated editor time'],
@@ -967,46 +983,53 @@
   // ==========================================================================
   // Points what-if
   // ==========================================================================
-  const lb = { classic: { pages: 0, per: 100, count: 0, cache: new Map() }, platformer: { pages: 0, per: 100, count: 0, cache: new Map() } }; // 100 is the most a page can hold
-  async function lbPage(mode, p) {
-    const L = lb[mode];
+  // One entry per list, sorting and country (the leaderboard answers differently for each); 100 is the most a page can hold
+  const lbBoards = new Map();
+  const boardOf = (f) => { const k = `${f.mode}|${f.order}|${f.country ?? ''}`; if (!lbBoards.has(k)) lbBoards.set(k, { pages: 0, per: 100, count: 0, cache: new Map() }); return lbBoards.get(k); };
+  async function lbPage(f, p) {
+    const L = boardOf(f);
     if (L.cache.has(p)) return L.cache.get(p);
-    const d = await window.aredl.getLeaderboard(p, mode, 100);
+    const d = await window.aredl.getLeaderboard(p, f.mode, 100, f.order, f.country);
     const rows = Array.isArray(d) ? d : (d.data || []);
     if (d.pages) L.pages = d.pages; if (d.per_page) L.per = d.per_page; if (d.count != null) L.count = d.count;
     L.cache.set(p, rows);
     return rows;
   }
-  // How many players have MORE than `raw` points (rank = that + 1). The board is sorted from the top, so this is a search over
-  // pages of 100: start in the middle, and every page tells which half to look in next. It stops the moment a page's range
-  // contains the target. `hi` lets a second search (a higher score is always nearer the top) start from where the first ended.
-  async function rankFor(raw, mode, hi) {
-    const L = lb[mode];
-    if (!L.pages) { const first = await lbPage(mode, 1); if (!first.length) return null; if (!L.pages) L.pages = 1; }
+  // How many players score BETTER than `score` (rank = that + 1; for the score of a row and of a person see Pure.leaderboardScore / whatIfScore).
+  // The board is sorted from the top, so this is a search over pages of 100: start in the middle, and every page tells which half to look in
+  // next. It stops the moment a page's range contains the target. `hi` lets a second search (a better score is always nearer the top) start
+  // from where the first ended. `f` holds the list (`mode`), the sorting (`order`) and the country (`country`, null = everyone).
+  async function rankFor(score, f, hi) {
+    const L = boardOf(f);
+    const positionOf = (id) => { const l = levelOf(f.mode, id); return l && l.position != null ? Number(l.position) : null; };
+    const scoreOf = (r) => Pure.leaderboardScore(r, f.order, positionOf);
+    if (!L.pages) { const first = await lbPage(f, 1); if (!first.length) return L.count === 0 ? { rank: 1, of: 0, page: 1 } : null; if (!L.pages) L.pages = 1; }
     const total = L.count || L.per * L.pages;
     let lo = 1; hi = Math.min(hi || L.pages, L.pages);
     while (lo <= hi) {
-      const mid = (lo + hi) >> 1, rows = await lbPage(mode, mid);
+      const mid = (lo + hi) >> 1, rows = await lbPage(f, mid);
       if (!rows.length) { hi = mid - 1; continue; }
-      if (rows[rows.length - 1].total_points > raw) { lo = mid + 1; continue; }          // everyone here is above: look lower down
-      if (rows[0].total_points <= raw) { hi = mid - 1; continue; }                        // nobody here is above: look nearer the top
-      return { rank: (mid - 1) * L.per + rows.filter(r => r.total_points > raw).length + 1, of: total, page: mid };
+      if (scoreOf(rows[rows.length - 1]) > score) { lo = mid + 1; continue; }          // everyone here is above: look lower down
+      if (!(scoreOf(rows[0]) > score)) { hi = mid - 1; continue; }                     // nobody here is above: look nearer the top
+      return { rank: (mid - 1) * L.per + rows.filter(r => scoreOf(r) > score).length + 1, of: total, page: mid };
     }
     return { rank: Math.min((lo - 1) * L.per, total) + 1, of: total, page: Math.max(1, Math.min(lo, L.pages)) };
   }
   // what the chosen source adds up to (in the tenths the API uses)
   async function baseTotal(source, mode) {
     const ids = await beatenIds(source, mode);
-    let raw = 0, n = 0;
+    let raw = 0, n = 0, best = null; // best: the smallest position (the hardest level) among the levels counted
+    const seen = (l) => { if (l && l.position != null && (best == null || Number(l.position) < best)) best = Number(l.position); };
     if (source === 'personal') {
-      personalList.filter(e => (e.mode || 'classic') === mode && plIsDone(e)).forEach(e => { const r = plResolve(e); if (r.pointsNum != null) { raw += r.pointsNum * 10; n++; } });
+      personalList.filter(e => (e.mode || 'classic') === mode && plIsDone(e)).forEach(e => { const r = plResolve(e); if (r.pointsNum != null) { raw += r.pointsNum * 10; n++; } const id = r.jumpId ?? e.level_id; if (id != null) seen(levelOf(mode, id)); });
     } else {
-      ids.forEach(id => { const l = levelOf(mode, id); if (l && l.points != null) { raw += l.points; n++; } });
+      ids.forEach(id => { const l = levelOf(mode, id); if (l && l.points != null) { raw += l.points; n++; } seen(l); });
     }
-    return { raw, n, ids };
+    return { raw, n, ids, best };
   }
-  fx.openWhatIf = async function openWhatIf() {
-    const f = { mode: tabModes.personal || 'classic', source: 'personal', extra: 0, picks: [] };
+  // `start` (from the Leaderboard tab): the list, sorting and country the leaderboard is showing, so the rank is worked out the way that page is sorted.
+  fx.openWhatIf = async function openWhatIf(start = {}) {
+    const f = { mode: start.mode || tabModes.personal || 'classic', source: 'personal', extra: 0, picks: [], order: Pure.LB_ORDERS.some(o => o[0] === start.order) ? start.order : 'TotalPoints', country: Number.isInteger(start.country) ? start.country : null };
     const m = openModal({ title: 'Points what-if', wide: true });
     m.body.appendChild(el('div', 'fx-note', 'Loading…'));
     await bothLevels(); try { await loadPersonal(); } catch { /* none */ }
@@ -1017,20 +1040,40 @@
     const seg = el('div', 'fx-seg');
     const segBtns = MODES.map(md => { const b = el('button', 'fx-seg-btn' + (f.mode === md ? ' on' : ''), modeLabel(md)); b.type = 'button'; b.addEventListener('click', () => { f.mode = md; f.picks = []; segBtns.forEach((x, i) => x.classList.toggle('on', MODES[i] === md)); recalc(); }); seg.appendChild(b); return b; });
     rowMode.appendChild(seg);
+    const rowOrder = el('div', 'fx-field'); rowOrder.appendChild(el('span', 'fx-label', 'Rank by'));
+    const ord = el('select', 'fx-select');
+    Pure.LB_ORDERS.forEach(([value, label]) => { const o = el('option', null, label); o.value = value; ord.appendChild(o); });
+    ord.value = f.order; ord.addEventListener('change', () => { f.order = ord.value; recalc(); });
+    rowOrder.appendChild(ord);
+    const rowCountry = el('div', 'fx-field'); rowCountry.appendChild(el('span', 'fx-label', 'Country'));
+    const cty = el('select', 'fx-select');
+    const everyone = el('option', null, 'Everyone'); everyone.value = ''; cty.appendChild(everyone);
+    Object.keys(ISO_NUMERIC_TO_ALPHA2).map(code => ({ code, name: countryName(code) })).filter(c => c.name).sort((a, b) => a.name.localeCompare(b.name))
+      .forEach(c => { const o = el('option', null, c.name); o.value = c.code; cty.appendChild(o); });
+    cty.value = f.country != null ? String(f.country) : '';
+    cty.addEventListener('change', () => { f.country = cty.value ? Number(cty.value) : null; recalc(); });
+    rowCountry.append(cty, el('span', 'fx-hint', 'only players from this country'));
     const rowSrc = el('div', 'fx-field'); rowSrc.appendChild(el('span', 'fx-label', 'Based on'));
     const src = sourceSelect('personal'); src.addEventListener('change', () => { f.source = src.value; recalc(); }); rowSrc.appendChild(src);
     const rowExtra = el('div', 'fx-field'); rowExtra.appendChild(el('span', 'fx-label', 'Extra points (packs…)'));
     const extra = el('input', 'fx-input small'); extra.type = 'number'; extra.min = 0; extra.step = '0.1'; extra.value = '0'; extra.addEventListener('change', () => { f.extra = Math.max(0, num(extra.value) || 0); recalc(); });
-    rowExtra.append(extra, el('span', 'fx-hint', 'points that don’t come from levels'));
+    const extraHint = el('span', 'fx-hint', 'points that don’t come from levels');
+    rowExtra.append(extra, extraHint);
+    const syncExtra = () => { // extra (pack) points only count towards total points
+      const on = f.order === 'TotalPoints';
+      extra.disabled = !on;
+      extraHint.textContent = on ? 'points that don’t come from levels' : 'only counted when ranking by total points';
+    };
+    syncExtra();
     const rowAdd = el('div', 'fx-field wide'); rowAdd.appendChild(el('span', 'fx-label', 'After beating…'));
     const addWrap = el('div', 'fx-add');
     const search = el('input', 'fx-input'); search.type = 'text'; search.placeholder = 'Type a level name or position…'; search.spellcheck = false;
     const sugg = el('div', 'fx-sugg'); sugg.hidden = true;
     addWrap.append(search, sugg); rowAdd.appendChild(addWrap);
     const chips = el('div', 'fx-chips picks');
-    form.append(rowMode, rowSrc, rowExtra, rowAdd, chips);
+    form.append(rowMode, rowOrder, rowCountry, rowSrc, rowExtra, rowAdd, chips);
     const out = el('div', 'fx-whatif-out');
-    m.body.replaceChildren(form, out, el('div', 'fx-note small', 'Points are added up from the levels in your chosen source, plus any extra points you enter (the real total can also include pack points). Ranks are worked out against the current leaderboard.'));
+    m.body.replaceChildren(form, out, el('div', 'fx-note small', 'Points are added up from the levels in your chosen source, plus any extra points you enter (the real total can also include pack points). Ranks are worked out against the leaderboard sorted the same way, for everyone or one country. Extreme count counts every level in the chosen source, and Hardest uses the position of the hardest one.'));
 
     const drawChips = () => {
       chips.replaceChildren();
@@ -1061,17 +1104,25 @@
         if (mine !== token) return;
         drawChips();
         const gain = f.picks.filter(l => !beaten.has(String(l.level_id))).reduce((s, l) => s + (l.points || 0), 0);
-        const extraRaw = f.extra * 10;
+        syncExtra();
+        const extraRaw = f.order === 'TotalPoints' ? f.extra * 10 : 0;
         const nowRaw = base.raw + extraRaw, afterRaw = nowRaw + gain;
-        now = await rankFor(nowRaw, f.mode); after = gain ? await rankFor(afterRaw, f.mode, now ? now.page : undefined) : now;
+        const added = f.picks.filter(l => !beaten.has(String(l.level_id)));
+        const bestAfter = added.reduce((b, l) => (l.position != null && (b == null || Number(l.position) < b) ? Number(l.position) : b), base.best);
+        const me = (raw, count, best) => Pure.whatIfScore(f.order, { total: raw, raw: raw - extraRaw, count, best });
+        now = await rankFor(me(nowRaw, base.n, base.best), f); after = added.length ? await rankFor(me(afterRaw, base.n + added.length, bestAfter), f, now ? now.page : undefined) : now;
         if (mine !== token) return;
         out.replaceChildren();
         const grid = el('div', 'fx-whatif-grid');
-        const tile = (title, pointsRaw, rank, extraText) => { const t = el('div', 'fx-tile'); t.appendChild(el('div', 'fx-tile-title', title)); t.appendChild(el('div', 'fx-tile-big', `${pts(pointsRaw)} pts`)); t.appendChild(el('div', 'fx-tile-sub', rank ? `Rank #${rank.rank.toLocaleString()} of ${Number(rank.of).toLocaleString()}` : 'Rank unavailable')); if (extraText) t.appendChild(el('div', 'fx-tile-sub dim', extraText)); return t; };
-        grid.appendChild(tile('Now', nowRaw, now, plural(base.n, 'level') + (f.extra ? ` + ${f.extra} extra` : '')));
+        const hardestName = (pos) => { const l = pos == null ? null : levelsOf(f.mode).find(x => Number(x.position) === pos); return l ? `#${pos} ${l.name}` : (pos != null ? `#${pos}` : 'none yet'); };
+        const bigOf = (raw, count, best) => (f.order === 'ExtremeCount' ? plural(count, 'extreme') : f.order === 'Hardest' ? hardestName(best) : `${pts(f.order === 'RawPoints' ? raw - extraRaw : raw)} pts`);
+        const tile = (title, big, rank, extraText) => { const t = el('div', 'fx-tile'); t.appendChild(el('div', 'fx-tile-title', title)); t.appendChild(el('div', 'fx-tile-big', big)); t.appendChild(el('div', 'fx-tile-sub', rank ? `Rank #${rank.rank.toLocaleString()} of ${Number(rank.of).toLocaleString()}` : 'Rank unavailable')); if (extraText) t.appendChild(el('div', 'fx-tile-sub dim', extraText)); return t; };
+        const scopeText = `${Pure.LB_ORDERS.find(o => o[0] === f.order)[1].toLowerCase()}${f.country != null ? `, ${countryName(f.country) || `country ${f.country}`}` : ''}`;
+        grid.appendChild(tile('Now', bigOf(nowRaw, base.n, base.best), now, plural(base.n, 'level') + (f.extra && f.order === 'TotalPoints' ? ` + ${f.extra} extra` : '') + ` · ${scopeText}`));
         const arrow = el('div', 'fx-arrow', '→'); grid.appendChild(arrow);
         const moved = now && after ? now.rank - after.rank : 0;
-        grid.appendChild(tile('After', afterRaw, after, f.picks.length ? `+${pts(gain)} pts` + (moved > 0 ? ` · up ${plural(moved, 'place')}` : moved === 0 ? ' · same rank' : '') : 'pick a level above'));
+        const gainText = f.order === 'ExtremeCount' ? `+${plural(added.length, 'extreme')}` : f.order === 'Hardest' ? (bestAfter !== base.best ? `new hardest: ${hardestName(bestAfter)}` : 'hardest stays the same') : `+${pts(gain)} pts`;
+        grid.appendChild(tile('After', bigOf(afterRaw, base.n + added.length, bestAfter), after, f.picks.length ? gainText + (moved > 0 ? ` · up ${plural(moved, 'place')}` : moved === 0 ? ' · same rank' : '') : 'pick a level above'));
         out.appendChild(grid);
         if (!now) out.appendChild(el('div', 'fx-note small', 'The leaderboard couldn’t be loaded, so there are no ranks. The points are still right.'));
       } catch (err) {
@@ -1753,7 +1804,19 @@
   // ---- listening to a nong (the play icon of the song menu) ----
   // One nong at a time: the app downloads it to a temporary file, plays it itself (never through Geometry Dash) and deletes the file as soon as the
   // playback stops: the stop button, the end of the song, another nong, or Stop in the status bar. It keeps playing when the song menu is closed.
-  let listening = null; // { key, label, btn, audio, id, loading, cancelled, songId, levelId }
+  let listening = null; // { key, label, btn, audio, id, loading, stalled, cancelled, songId, levelId }
+  // The song plays while it is still downloading: main reports how much has arrived (id -> { written, total, done, failed }), the seek bar draws
+  // it as the lighter bar behind the played part. A report can come before the page knows the id, so they are kept by id.
+  const previewProgress = new Map();
+  const downloaded = (c) => { const p = c && c.id ? previewProgress.get(c.id) : null; return p ? (p.done ? 1 : p.total ? Math.min(1, p.written / p.total) : 0) : 0; };
+  if (window.aredl && window.aredl.onPreviewProgress) window.aredl.onPreviewProgress((p) => {
+    if (!p || typeof p.id !== 'string') return;
+    previewProgress.set(p.id, p);
+    const c = listening;
+    if (!c || c.id !== p.id) return;
+    if (p.failed && !p.done) { stopListening(); showToast('The download was interrupted', 4000); return; }
+    listenChip();
+  });
   // The volume of what is listened to: 0–100, kept (and synced) as the setting listenVolume. The slider is in the status bar chip.
   const listenVolume = () => { const v = Number(appSettings.listenVolume); return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 100; };
   const setListenVolume = (v) => { setSetting('listenVolume', v); if (listening && listening.audio) listening.audio.volume = v / 100; };
@@ -1761,22 +1824,26 @@
     btn.classList.toggle('playing', state === 'playing');
     btn.dataset.wheel = state === 'loading' ? '1' : ''; // the loading wheel (see watchBusyButtons)
     btn.innerHTML = state === 'playing' ? ICON_STOP : ICON_PLAY;
-    const tip = state === 'playing' ? 'Stop listening' : state === 'loading' ? 'Downloading… click to cancel' : 'Listen to this nong';
+    const what = btn.dataset.orig === '1' ? 'the original song' : 'this nong';
+    const tip = state === 'playing' ? 'Stop listening' : state === 'loading' ? 'Downloading… click to cancel' : `Listen to ${what}`;
     btn.dataset.tip = tip; btn.setAttribute('aria-label', tip);
   };
   // the status bar chip: what is playing, with Pause / Play and Stop
   function listenChip() {
+    window.dispatchEvent(new Event('aredl:listen')); // (the music visualizer follows what is playing)
     if (typeof statusSet !== 'function') return;
     if (!listening) { statusSet('listen', null); if (typeof lastBgStatus !== 'undefined') lastBgStatus.delete('listen'); return; }
     const draw = () => {
       const c = listening;
       if (!c) return;
       const paused = !!(c.audio && c.audio.paused && !c.audio.ended);
+      const buffering = !c.loading && !paused && !!c.stalled; // playback has caught up with the download (or is waiting after a skip)
       statusSet('listen', {
-        icon: c.loading ? 'spin' : paused ? 'pause' : 'dot',
-        text: c.loading ? 'Downloading a nong to listen to' : paused ? 'Paused' : 'Listening to a nong',
+        icon: c.loading || buffering ? 'spin' : paused ? 'pause' : 'dot',
+        text: c.loading ? `Downloading ${c.original ? 'the original song' : 'a nong'} to listen to` : paused ? 'Paused' : buffering ? `Buffering ${c.original ? 'the original song' : 'a nong'}` : `Listening to ${c.original ? 'the original song' : 'a nong'}`,
         sub: c.label, progress: null,
         volume: c.loading ? null : { value: listenVolume(), onChange: setListenVolume },
+        seek: c.loading || !c.audio ? null : { pos: c.audio.currentTime, dur: c.audio.duration, buf: downloaded(c), onSeek: (t) => { const a = c.audio; if (a && listening === c) { try { a.currentTime = t; } catch { /* the file does not allow it */ } } } },
         buttons: c.loading ? [{ act: 'close', tip: 'Cancel' }] : [{ act: 'toggle', label: paused ? 'Play' : 'Pause' }, { act: 'back', label: 'Back', tip: 'Back to the song menu of this nong' }, { act: 'close', tip: 'Stop (the downloaded file is deleted)' }],
         onAct: (act) => {
           const cc = listening;
@@ -1790,22 +1857,23 @@
     if (typeof lastBgStatus !== 'undefined') lastBgStatus.set('listen', draw);
     draw();
   }
+  fx.listenAudio = () => (listening && listening.audio && !listening.loading ? listening.audio : null); // the element that is playing (the music visualizer listens to it)
   fx.listenActive = () => !!(listening && listening.audio); // (the media keys follow a nong that is playing, see syncMediaKeys)
   fx.listenToggle = () => { const c = listening; if (c && c.audio) { if (c.audio.paused) c.audio.play().catch(() => {}); else c.audio.pause(); } };
   function stopListening() {
     const cur = listening; if (!cur) return;
     listening = null; cur.cancelled = true;
     if (cur.audio) { try { cur.audio.pause(); cur.audio.removeAttribute('src'); cur.audio.load(); } catch { /* already stopped */ } } // lets go of the file so it can be deleted
-    if (cur.id) window.aredl.nongPreviewEnd(cur.id);
+    if (cur.id) { window.aredl.nongPreviewEnd(cur.id); previewProgress.delete(cur.id); }
     paintListen(cur.btn, 'idle');
     listenChip();
   }
   async function listenTo(item, btn, from = {}) {
     if (listening && listening.key === item.key) { stopListening(); return; } // a second click stops it (or cancels the download)
     stopListening();
-    const cur = listening = { key: item.key, label: item.artist ? `${item.artist} - ${item.name}` : item.name, btn, audio: null, id: null, loading: true, cancelled: false, songId: from.songId, levelId: from.levelId };
+    const cur = listening = { key: item.key, label: item.artist ? `${item.artist} - ${item.name}` : item.name, btn, audio: null, id: null, loading: true, cancelled: false, original: !!item.original, songId: from.songId, levelId: from.levelId };
     paintListen(btn, 'loading'); listenChip();
-    const r = await window.aredl.nongPreview(item.key).catch(() => ({ ok: false, error: 'The download failed.' }));
+    const r = await (item.original ? window.aredl.songPreview(from.songId) : window.aredl.nongPreview(item.key)).catch(() => ({ ok: false, error: 'The download failed.' }));
     if (cur.cancelled) { if (r && r.id) window.aredl.nongPreviewEnd(r.id); return; } // stopped while it downloaded: the file goes straight away
     if (!r.ok) { listening = null; paintListen(cur.btn, 'idle'); listenChip(); showToast(r.error || 'The download failed', 4000); return; }
     cur.id = r.id; cur.loading = false;
@@ -1816,6 +1884,9 @@
     audio.addEventListener('error', fail);
     audio.addEventListener('pause', () => { if (listening === cur) listenChip(); });
     audio.addEventListener('play', () => { if (listening === cur) listenChip(); });
+    audio.addEventListener('waiting', () => { if (listening === cur) { cur.stalled = true; listenChip(); } }); // (the download has not got this far yet)
+    ['playing', 'canplay'].forEach(ev => audio.addEventListener(ev, () => { if (listening === cur && cur.stalled) { cur.stalled = false; listenChip(); } }));
+    ['timeupdate', 'durationchange', 'loadedmetadata', 'seeked'].forEach(ev => audio.addEventListener(ev, () => { if (listening === cur) listenChip(); })); // (the position and length in the status bar)
     paintListen(cur.btn, 'playing'); listenChip();
     audio.play().catch(fail);
   }
@@ -1959,12 +2030,15 @@
         add(del);
       }
       // Listen: an icon that downloads the nong, plays it here and deletes the file when the playback stops. Always available (also while the game runs).
-      if (listed) {
+      // (the Original row listens to the song's own file, from the game server; its key is the song's id)
+      if (listed || item.original) {
         const pv = el('button', 'btn btn-ghost small-btn nong-icon'); pv.type = 'button';
-        const mine = listening && listening.key === item.key;
+        const play = item.original ? { ...item, key: `original:${songId}` } : item;
+        if (item.original) pv.dataset.orig = '1';
+        const mine = listening && listening.key === play.key;
         if (mine) listening.btn = pv; // the list is redrawn when Jukebox or the game changes: the playing row keeps its stop button
         paintListen(pv, mine ? (listening.loading ? 'loading' : 'playing') : 'idle');
-        pv.addEventListener('click', () => listenTo(item, pv, { songId, levelId }));
+        pv.addEventListener('click', () => listenTo(play, pv, { songId, levelId }));
         row.appendChild(pv);
       }
       // Download: saves the nong as a file. An icon, always available (also while the game runs).
@@ -2098,6 +2172,16 @@
       await window.aredl.levelCacheClear().catch(() => null);
       detailCache.clear(); creatorsCache.clear(); creatorsDone.clear(); gdInfoCache.clear();
       await refreshInfo(); showToast('Saved level data cleared');
+    });
+    const tagExport = $('#levelTagExport');
+    tagExport.addEventListener('click', async () => {
+      tagExport.disabled = true; const label = tagExport.textContent; tagExport.textContent = 'Exporting…';
+      const res = await window.aredl.levelTagsExport().catch(err => ({ ok: false, error: errMsg(err) }));
+      tagExport.disabled = false; tagExport.textContent = label;
+      if (res.canceled) return;
+      if (!res.ok) { showToast(res.error || 'The tags could not be exported.'); return; }
+      showToast(`Saved ${res.tags.toLocaleString('en-US')} tags${res.unresolved ? `, ${res.unresolved} without a name` : ''}`);
+      refreshInfo();
     });
     // every level of both lists, as the requests will name them (the game level id is what the app asks with)
     async function startDownload() {
@@ -2532,7 +2616,7 @@
     $('#savedFiltersBtn').addEventListener('click', () => fx.openFiltersMenu());
     $('#plStatsBtn').addEventListener('click', () => fx.showStats());
     $('#plWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
-    $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
+    $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf(lbState.board === 'players' ? { mode: tabModes.leaderboard, order: lbState.order, country: lbState.country } : { mode: tabModes.leaderboard })); // (the sorting and country the leaderboard shows)
     wireEdelInputs(); wireSongSettings(); wireGdFolder(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
     await refreshSongCache(); rerenderSongViews();
     fx.renderListBar();

@@ -16,7 +16,7 @@
 
 ## Export / import and sync
 
-**Every setting travels** in an export file and in the Google Drive save: a new setting is added to `SPEC` in `settings-transfer.js` (rule 12). The only ones left out on purpose are the interface size (`uiScale`) and the top bar / side bar choice (`navTop`), because they depend on the screen and the computer. State that is not a preference (`tourSeen`, `lastSeenVersion`, `plLastVersion`, `perfNudgeSeen`, `rateLimitHits`, `rateLimitPeaks`, `recentLevels`, `thumbRev`) and the window position (`miniPlayer`, `overlay`) is not part of it either. A small custom backdrop file (`bgCustomFile`) travels with the settings in both.
+**Every setting travels** in an export file and in the Google Drive save: a new setting is added to `SPEC` in `settings-transfer.js` (rule 12). The only ones left out on purpose are the interface size (`uiScale`) and the top bar / side bar choice (`navTop`), because they depend on the screen and the computer. State that is not a preference (`tourSeen`, `lastSeenVersion`, `plLastVersion`, `perfNudgeSeen`, `rateLimitHits`, `rateLimitPeaks`, `subQueueSamples`, `recentLevels`, `thumbRev`) and the window position (`miniPlayer`, `overlay`) is not part of it either. A small custom backdrop file (`bgCustomFile`) travels with the settings in both.
 
 `settings-transfer.js` is the single definition of what can leave the computer:
 
@@ -40,6 +40,10 @@ Timers (Settings → Sync): the save timer runs only when something changed loca
 
 Base `https://api.aredl.net/v2/api/`, prefix `aredl` (Classic) or `arepl` (Platformer) — use `apiPrefix(mode)`. Endpoints are built in `ENDPOINTS` in `main.js`. Level ids in paths can be the internal id, the game level id, or the position; two-player versions use `_2p` after the game id.
 
+- `profile/user/{id}`: a player’s profile (`ENDPOINTS.profile`; used by Profile, My profile and the “enter my ID” check).
+- `leaderboard`: `page`, `per_page`, `order` (`TotalPoints` default, `RawPoints`, `ExtremeCount`, `Hardest`) and `country_filter` (ISO 3166-1 numeric code). Rows have `rank`, `raw_rank`, `extremes_rank`, `hardest_rank` and `country_` versions of each, `user` (`id`, `username`, `global_name`, `country`, Discord fields), `country`, `total_points`, `pack_points`, `hardest` (`id`, `name`, `level_id`, `two_player` or null), `extremes`, `clan`. See “Leaderboard sorting and country filter” in 03-patterns.md.
+- `profile/country/{id}`: a country’s profile (`ENDPOINTS.country`; opened from the countries leaderboard or a flag).
+- `submissions/queue`: how many submissions are waiting in the list.
 - `POST submissions` (signed in): sends a record submission. Body: `level_id` (the level’s internal UUID), `mobile`, `video_url`, `mod_menu`, `custom_copy_id`, `raw_url`, `user_notes`; the staff-only fields (`submitted_by`, `priority`, `status`, `reviewer_notes`) are never sent. See “Submit a record” in 03-patterns.md.
 - `pack-tiers`: tiers (`id, name, color, placement`) each with `packs` (`id, name, points, levels[]`); levels carry `level_id`, `two_player`, `position`, `points`, `status`, `completed_by_user`.
 - `levels/{id}/records?page=N&per_page=100`: a level's records, 100 per request. The Records list loads up to 50 requests (5,000 records) on its own and shows 50 per page; a button loads the next 50 requests.
@@ -93,3 +97,7 @@ The full, detailed description (file formats, what was verified and what is assu
 
 ## Level data: shown from what is saved, then refreshed in the background
 Opening a level (`selectLevel` → `commit`) shows what is saved as before, then `refreshLevelInBackground` asks again for the details, the creators and the position history with `refresh = true` (`api:getLevel…(id, mode, true)` → `LEVEL_LOADERS.x(mode, id, REFRESH_OPTS)`: `force` plus `maxAgeMs` 60 s, so a copy saved less than a minute ago is not asked for again). What differs from the renderer's copy is put in place without clearing anything: the credits and the raw-response box (the video is only re-rendered when its link changed), the history table (`drawHistory`, keeping its two checkboxes). The saved copy is replaced by the main process. Skipped when “Keep level data” is off (everything was just asked for). Records, packs, custom copies and the game server's reply are not refreshed this way. Each request is logged like any other (`apiFetch`).
+
+## Tags
+
+AREDL sends a level’s tags as ids in the lists (and whole tags `{ id, list_id, name, description, category }` in a level detail). `Pure.TAG_ROWS` (`renderer/pure.js`) is the table of every id with its name, list and category (made with Settings › Saved level data › Export tags…, 14-12-2026). In `main.js`, every `api:` channel passes its answer through `Pure.normalizeTags`, so the pages only ever see tag **names** (`level.tags` is a list of strings, in the order of `Pure.TAG_ORDER`); what is saved on disk (`levels-cache*.json`, the level store) keeps what the API sent. An id that is not in the table is left out until an answer carries the whole tag (the table then learns it for the session). When AREDL adds a tag, export again and add its row; add the name to `TAG_ORDER` (and `ALL_TAGS` in `app.js` for Classic) to place it. The Export tags button is shown only while Show raw API responses is on (`.debug-info`).

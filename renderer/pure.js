@@ -369,5 +369,307 @@
     };
   }
 
-  return { CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission };
+
+  // ---- The submission queue ----
+  // The size of the queue from GET /{aredl|arepl}/submissions/queue: a bare number, or an object / list holding it. null when there is none.
+  function queueTotal(data) {
+    const n = (v) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : (typeof v === 'string' && /^\d+$/.test(v.trim()) ? Number(v) : null));
+    if (data == null) return null;
+    if (Array.isArray(data)) return data.length;
+    const direct = n(data);
+    if (direct != null) return direct;
+    if (typeof data !== 'object') return null;
+    for (const k of ['total', 'count', 'queue_size', 'size', 'length', 'queue', 'amount', 'levels', 'submissions']) {
+      const v = n(data[k]); if (v != null) return v;
+      if (Array.isArray(data[k])) return data[k].length;
+    }
+    return null;
+  }
+  // The queue place of one submission (GET …/submissions/{id}/queue): a number, or an object holding it.
+  function queuePosition(data) {
+    if (typeof data === 'number') return Number.isFinite(data) ? data : null;
+    if (!data || typeof data !== 'object') return null;
+    const v = data.position ?? data.queue_position ?? data.rank ?? null;
+    return typeof v === 'number' && Number.isFinite(v) ? v : null;
+  }
+  // An ETA the server itself gives for a submission, in milliseconds from now: an end date or a number of seconds. null when it gives none.
+  function serverEta(data, now) {
+    if (!data || typeof data !== 'object') return null;
+    for (const k of ['eta_seconds', 'estimated_seconds']) { const v = data[k]; if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v * 1000; }
+    for (const k of ['eta', 'estimated_at', 'estimated_completion', 'estimated_time']) {
+      const v = data[k];
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) return v * 1000;
+      if (typeof v === 'string') { const t = Date.parse(v); if (Number.isFinite(t)) return Math.max(0, t - now); }
+    }
+    return null;
+  }
+  const ETA_MIN_SPAN = 10 * 60 * 1000, ETA_KEEP = 24;
+  // Adds what was seen now to the saved places of one submission ([{ t, pos }], oldest first). A place that stays the same is only kept once more
+  // (so the span between the first and the last sighting grows); a place that went up (the list was re-ordered) starts the record again.
+  function addQueueSample(samples, t, pos) {
+    const list = Array.isArray(samples) ? samples.filter(x => x && Number.isFinite(x.t) && Number.isFinite(x.pos)) : [];
+    if (!Number.isFinite(pos) || pos < 0) return list;
+    const last = list[list.length - 1];
+    if (last && pos > last.pos) return [{ t, pos }];
+    if (last && pos === last.pos && list.length >= 2 && list[list.length - 2].pos === pos) list[list.length - 1] = { t, pos };
+    else list.push({ t, pos });
+    return list.slice(-ETA_KEEP);
+  }
+  // How long until a submission is reached, in milliseconds, from how fast its place moved while the app watched it. null while there is not enough to tell
+  // (the place has to have gone down over at least 10 minutes).
+  function queueEta(samples, now) {
+    const list = Array.isArray(samples) ? samples : [];
+    if (list.length < 2) return null;
+    const first = list[0], last = list[list.length - 1];
+    const span = last.t - first.t, moved = first.pos - last.pos;
+    if (!(span >= ETA_MIN_SPAN) || !(moved > 0)) return null;
+    const left = last.pos - (now - last.t) * (moved / span); // the place now, as far as the pace goes
+    return Math.max(0, left) / (moved / span);
+  }
+  // “about 3 days”, “about 2 hours”, “under an hour”
+  function formatEta(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return '';
+    const h = ms / 3600000;
+    if (h < 1) return 'under an hour';
+    if (h < 36) { const n = Math.max(1, Math.round(h)); return `about ${n} hour${n === 1 ? '' : 's'}`; }
+    const d = h / 24;
+    if (d < 14) { const n = Math.round(d); return `about ${n} days`; }
+    if (d < 60) { const n = Math.round(d / 7); return `about ${n} weeks`; }
+    if (d < 700) { const n = Math.round(d / 30.4); return `about ${n} month${n === 1 ? '' : 's'}`; }
+    const y = Math.round(d / 36.5) / 10;
+    return `about ${y} years`;
+  }
+  // A submission still waiting for a decision (an accepted or a denied one has no ETA).
+  const isWaitingSubmission = (status) => !/^(accepted|approved|denied|rejected)$/i.test(String(status || '').trim());
+
+
+  // ---- Tags ----
+  // AREDL sends the tags of a level as ids (a level detail sends the whole tag). This is every tag id the lists use: [id, name, list, category].
+  // Found with Settings › Saved level data › Export tags… (14-12-2026). A tag that is not here is learned when an answer carries its name.
+  const TAG_ROWS = [
+    ['87f40027-6d99-42aa-8d47-e98b1872f310', "Ball", 'classic', 'Gamemode'],
+    ['568dec20-9ed6-4709-9017-c60aafde0069', "Cube", 'classic', 'Gamemode'],
+    ['3a5dfa33-4c60-491a-8ddf-d00f29b226b0', "New Swing", 'classic', 'Gamemode'],
+    ['27edddcc-6e12-4004-a11c-562d93a601da', "Old Swing", 'classic', 'Gamemode'],
+    ['d2ebd1b6-b698-4720-8a13-c254d5d5dd72', "Overall", 'classic', 'Gamemode'],
+    ['697f3149-218c-4037-9419-679fbe35c346', "Robot", 'classic', 'Gamemode'],
+    ['52c89b81-c65a-4bfe-99ac-c45249dbb727', "Ship", 'classic', 'Gamemode'],
+    ['fa159193-0edf-47cf-915d-0163167e4221', "Spider", 'classic', 'Gamemode'],
+    ['39d5a01b-54a7-49c3-a4a9-9093531cf29e', "UFO", 'classic', 'Gamemode'],
+    ['7323b68e-e5c6-4ebc-a660-9241cc50df85', "Wave", 'classic', 'Gamemode'],
+    ['c36ac33d-5ab3-474d-b9a8-c59e095afd63', "Bossfight", 'classic', 'Gameplay'],
+    ['79f98946-eaaa-4fd0-ba65-e73055007701', "Chokepoints", 'classic', 'Gameplay'],
+    ['ea3f89d3-d9d7-422a-b5c0-2f1639074a69', "Clicksync", 'classic', 'Gameplay'],
+    ['ceef3cf5-9449-4736-93e5-bc5f267a1ffc', "Duals", 'classic', 'Gameplay'],
+    ['a5120814-7f23-46b9-97d0-18e9ccd57bff', "Fast-Paced", 'classic', 'Gameplay'],
+    ['a062e9a5-58de-4405-b285-1fd35e87e117', "Flow", 'classic', 'Gameplay'],
+    ['0ccb4d72-a68f-48fe-acce-7b1363c55698', "Gimmicky", 'classic', 'Gameplay'],
+    ['422128dd-9512-40ad-958c-3dd5a8582b3e', "High CPS", 'classic', 'Gameplay'],
+    ['161c9e2f-c8b6-4cde-8b76-d02a87f552d6', "Learny", 'classic', 'Gameplay'],
+    ['bd88fca4-20a8-4b9f-bffd-4d8b17e33659', "Memory", 'classic', 'Gameplay'],
+    ['4f701477-e832-46a1-9606-1af349cd2ffd', "Mirror", 'classic', 'Gameplay'],
+    ['ea20e1e4-2954-4511-ad58-6082931302bf', "Nerve Control", 'classic', 'Gameplay'],
+    ['41e31113-f4df-4947-8565-e4118c264da7', "Slow-Paced", 'classic', 'Gameplay'],
+    ['ad96cde2-cf5e-4cd6-85fb-cc9a42fdd243', "Timings", 'classic', 'Gameplay'],
+    ['1126a7d5-658a-4b03-91cb-698160156bbc', "Unbalanced", 'classic', 'Gameplay'],
+    ['f962bff4-a4dd-44f1-91c2-47e34f554284', "Long", 'classic', 'Length'],
+    ['2f0b395c-56de-4adc-8fa5-4680e4782144', "Medium", 'classic', 'Length'],
+    ['264239a1-9478-4560-a1f6-d68e7e43575c', "XL", 'classic', 'Length'],
+    ['4a3d5e09-ff20-4fbf-82ce-d3cef30e0a95', "XXL", 'classic', 'Length'],
+    ['be260501-9f43-4c3c-89cc-f1564bd88472', "XXL+", 'classic', 'Length'],
+    ['4e2d5e89-a95f-4804-b9b0-d9e02977b2f6', "2P", 'classic', 'Other'],
+    ['be797d3e-4a2d-48e6-bf06-cbeb5272026d', "Circles", 'classic', 'Other'],
+    ['fbd44034-9db7-46bf-b283-2daa384b6af0', "NONG", 'classic', 'Other'],
+    ['5aace2c9-4185-4eb4-914f-d9ce70346571', "1.6", 'classic', 'Version'],
+    ['1fe1dad9-7bc2-4c77-8893-e140c44fa758', "1.6PS", 'classic', 'Version'],
+    ['206af27b-81cd-483e-b9a2-f92ac90093b4', "1.8", 'classic', 'Version'],
+    ['bcefd2cb-11d9-4916-9264-b761cacb7767', "1.9", 'classic', 'Version'],
+    ['0ae927de-47a2-4a77-921c-20324a546b2c', "1.9PS", 'classic', 'Version'],
+    ['1c9bb55a-37b8-4b17-81d8-cc3ec60bb56c', "2.0", 'classic', 'Version'],
+    ['8ef590da-0cb1-4da8-89c3-b7318067d2da', "2.1", 'classic', 'Version'],
+    ['cb2c6069-1491-4560-acae-4af73a133683', "2.2", 'classic', 'Version'],
+    ['e91cff05-d18d-4dfa-a7c1-d4f97258d721', "Ball", 'platformer', 'Gamemode'],
+    ['03983ba4-4b78-48ab-bc95-267cf59c85db', "Cube", 'platformer', 'Gamemode'],
+    ['b8087aa2-91e5-4b16-992f-b0e849e3f67e', "Jetpack", 'platformer', 'Gamemode'],
+    ['f750383b-4db3-4e33-ab4a-007da87972c3', "Overall", 'platformer', 'Gamemode'],
+    ['15ae9150-0db3-4343-ab9a-1058ee4b2b8d', "Robot", 'platformer', 'Gamemode'],
+    ['3bf6611e-78ff-4b2c-bb8b-11eefbab54f5', "UFO", 'platformer', 'Gamemode'],
+    ['69c15652-d581-4ba4-9c25-81885dc54525', "Autoscroll", 'platformer', 'Gameplay'],
+    ['0acdcb12-1bf0-4ca1-8347-277e6068f5c2', "Cycle-Based", 'platformer', 'Gameplay'],
+    ['4b66e2e3-cd8a-4898-b3cd-b1e01948d935', "Dashtech", 'platformer', 'Gameplay'],
+    ['d7530810-ab85-43bd-a2cf-611e49efd885', "Deathless", 'platformer', 'Gameplay'],
+    ['fde9f941-b048-40a7-9257-fa23387c414d', "Fast-Paced", 'platformer', 'Gameplay'],
+    ['d7b21a2d-e044-4d74-b4fb-4ac8a5bf6115', "Fixed Hitboxes", 'platformer', 'Gameplay'],
+    ['9c7f0bf1-25c7-4e94-a6e5-56c084290ae9', "Gimmicky", 'platformer', 'Gameplay'],
+    ['b26509b5-1f38-49f9-b46a-07a0e8a3472d', "Low-Gravity", 'platformer', 'Gameplay'],
+    ['4329e275-b1c2-432c-bf54-349e98416d74', "Memory", 'platformer', 'Gameplay'],
+    ['a32148a5-7084-425d-8f7b-be4f29c90b6e', "Minigame", 'platformer', 'Gameplay'],
+    ['351b8ac3-d818-44d4-a060-6643d4728616', "Needle", 'platformer', 'Gameplay'],
+    ['f4d5e115-243a-48f4-94a5-0124f1bd2f59', "Orbs", 'platformer', 'Gameplay'],
+    ['c81e990e-1ea6-4387-9cbf-31327b4b044b', "Slopetech", 'platformer', 'Gameplay'],
+    ['16210dec-23c7-4feb-95a1-1da4bc714fa1', "Slow-Paced", 'platformer', 'Gameplay'],
+    ['15dc7a35-3e04-4e34-b5b0-36d3c6a4fbcd', "Speedrun", 'platformer', 'Gameplay'],
+    ['4199e939-b510-4713-8982-3ed487fcfeda', "XXL", 'platformer', 'Length'],
+    ['a75a4d39-1167-4359-9f3b-7a41074c3070', "2P", 'platformer', 'Other'],
+    ['4ba3ccc9-5b2c-4355-9dac-91f5de409229', "NONG", 'platformer', 'Other'],
+    ['b3395c14-eb4d-4ff8-b6dc-851e6a4a6c1d', "2.2", 'platformer', 'Version'],
+  ];
+  // The order tags are shown in (versions, lengths, the rest, the game modes); anything else comes after, alphabetically.
+  const TAG_ORDER = ["2.2", "2.1", "2.0", "1.9PS", "1.9", "1.8", "1.6PS", "1.6", "Medium", "Long", "XL", "XXL", "XXL+", "NONG", "2P", "Circles", "Clicksync", "Fast-Paced", "Timings", "Chokepoints", "Unbalanced", "Learny", "Memory", "High CPS", "Gimmicky", "Flow", "Slow-Paced", "Bossfight", "Mirror", "Nerve Control", "Cube", "Ship", "Ball", "UFO", "Wave", "Robot", "Spider", "Old Swing", "New Swing", "Duals", "Overall", "Autoscroll", "Cycle-Based", "Dashtech", "Deathless", "Fixed Hitboxes", "Jetpack", "Low-Gravity", "Minigame", "Needle", "Orbs", "Slopetech", "Speedrun"];
+  const TAG_NAMES = new Map(TAG_ROWS.map(r => [r[0], r[1]]));
+  const TAG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const tagRank = (name) => { const i = TAG_ORDER.indexOf(name); return i === -1 ? 1e6 : i; };
+  // A list of tags (ids, whole tags or names) as a list of names, in the usual order. An id that is not known yet is left out.
+  function tagNames(tags) {
+    const out = [], seen = new Set();
+    for (const t of Array.isArray(tags) ? tags : []) {
+      let name = null;
+      if (typeof t === 'string') name = TAG_ID_RE.test(t) ? (TAG_NAMES.get(t.toLowerCase()) || TAG_NAMES.get(t) || null) : t;
+      else if (t && typeof t === 'object' && typeof t.name === 'string') { name = t.name; if (typeof t.id === 'string' && TAG_ID_RE.test(t.id) && !TAG_NAMES.has(t.id)) TAG_NAMES.set(t.id, t.name); }
+      if (name && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push(name); }
+    }
+    return out.sort((a, b) => tagRank(a) - tagRank(b) || a.localeCompare(b));
+  }
+  // An answer of the API with every list called "tags" turned into names. Returns the same object when nothing changed; nothing is changed in place
+  // (what is saved on disk keeps the ids).
+  function normalizeTags(data) {
+    if (!data || typeof data !== 'object') return data;
+    if (Array.isArray(data)) {
+      let copy = null;
+      for (let i = 0; i < data.length; i++) { const v = normalizeTags(data[i]); if (v !== data[i]) { if (!copy) copy = data.slice(); copy[i] = v; } }
+      return copy || data;
+    }
+    if (Object.getPrototypeOf(data) !== Object.prototype) return data;
+    let copy = null;
+    for (const k of Object.keys(data)) {
+      const cur = data[k];
+      const v = k === 'tags' && Array.isArray(cur) ? (cur.some(t => typeof t === 'object' || (typeof t === 'string' && TAG_ID_RE.test(t))) ? tagNames(cur) : cur) : normalizeTags(cur);
+      if (v !== cur) { if (!copy) copy = { ...data }; copy[k] = v; }
+    }
+    return copy || data;
+  }
+
+
+  // The link of a song's audio file in the game server's record of it (getGJSongInfo: "key~|~value~|~…", key 10 is the link, percent-encoded).
+  // Only an https address of a named host is accepted; anything else is null.
+  function gdSongLink(text) {
+    const t = String(text || '').trim();
+    if (!t.includes('~|~')) return null;
+    const parts = t.split('~|~'), map = {};
+    for (let i = 0; i + 1 < parts.length; i += 2) map[parts[i]] = parts[i + 1];
+    let link = String(map['10'] || '').trim();
+    if (!link) return null;
+    try { if (!/^https?:\/\//i.test(link)) link = decodeURIComponent(link); } catch { return null; }
+    try {
+      const u = new URL(link);
+      if (u.protocol !== 'https:' || u.username || u.password || !/[a-z]/i.test(u.hostname) || !u.hostname.includes('.') || u.hostname.toLowerCase() === 'localhost') return null;
+      return u.toString();
+    } catch { return null; }
+  }
+
+
+  // A time in seconds as m:ss (h:mm:ss from an hour). Not a finite number (a file whose length is not known) is "--:--".
+  function clockText(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '--:--';
+    const t = Math.floor(sec), h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), x = t % 60;
+    const two = (n) => String(n).padStart(2, '0');
+    return h > 0 ? `${h}:${two(m)}:${two(x)}` : `${m}:${two(x)}`;
+  }
+
+  // The music visualizer: the part of the sound each bar shows. `range` is a name from VIZ_RANGES or a [lowest, highest] pair in Hz (the
+  // automatic range). The bars are spaced evenly on a logarithmic scale, so the bass is not squeezed into the first bar, except that no bar
+  // is narrower than one analyser bin: at the low end a log scale gives many bars less than one bin each, which then all show the same
+  // value. There the bars follow the bins one by one and the log spacing takes over higher up. Each bar gets the first and last bin it covers.
+  const VIZ_RANGES = { full: [30, 16000], bass: [30, 250], voice: [100, 4000], treble: [2000, 16000] };
+  function vizBands(count, sampleRate, fftSize, range) {
+    const n = Math.max(1, Math.min(512, Math.round(count) || 1));
+    const bins = Math.floor(fftSize / 2), hz = sampleRate / fftSize; // the width of one bin
+    const custom = Array.isArray(range) && range.length === 2 && range.every(Number.isFinite);
+    const r = custom ? range : (VIZ_RANGES[range] || VIZ_RANGES.full);
+    const lo = Math.max(r[0], hz), hi = Math.max(lo + hz, Math.min(r[1], sampleRate / 2 - hz));
+    const step = Math.min(hz, (hi - lo) / n); // the narrowest a bar may be
+    const edge = (i) => Math.max(lo * Math.pow(hi / lo, i / n), lo + i * step);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      let a = Math.ceil(edge(i) / hz), b = Math.ceil(edge(i + 1) / hz) - 1; // the bins whose centre lies inside the bar
+      a = Math.min(bins - 1, Math.max(0, a)); b = Math.min(bins - 1, Math.max(a, b));
+      out.push([a, b]);
+    }
+    return out;
+  }
+  // The automatic range: the lowest and highest pitch (Hz) in which the sound has something to show, from the analyser's byte values (0..255)
+  // of the last moments. A bin counts when it is within about a third of the loudest bin (and above a floor), and has a neighbour that counts
+  // too, so one stray bin does not stretch the range. The result is padded a little, at least two octaves wide, and stays inside the full range.
+  // Null when the sound is too quiet to tell (a pause, a silent start): the caller keeps the range it had.
+  const VIZ_AUTO = { quiet: 40, floor: 28, share: 0.3, pad: 1.15, minRatio: 4 };
+  function vizDetectRange(levels, sampleRate, fftSize) {
+    const hz = sampleRate / fftSize, full = VIZ_RANGES.full;
+    const lo = Math.max(full[0], hz), hi = Math.min(full[1], sampleRate / 2 - hz);
+    const first = Math.max(1, Math.ceil(lo / hz)), last = Math.min(levels.length - 1, Math.floor(hi / hz));
+    if (!(last > first + 2)) return null;
+    let peak = 0;
+    for (let k = first; k <= last; k++) if (levels[k] > peak) peak = levels[k];
+    if (peak < VIZ_AUTO.quiet) return null;
+    const need = Math.max(VIZ_AUTO.floor, peak * VIZ_AUTO.share);
+    const on = (k) => k >= first && k <= last && levels[k] >= need;
+    let a = -1, b = -1;
+    for (let k = first; k <= last && a < 0; k++) if (on(k) && (on(k + 1) || on(k - 1))) a = k;
+    for (let k = last; k >= first && b < 0; k--) if (on(k) && (on(k + 1) || on(k - 1))) b = k;
+    if (a < 0 || b < 0 || b < a) return null;
+    let from = Math.max(lo, a * hz / VIZ_AUTO.pad), to = Math.min(hi, (b + 1) * hz * VIZ_AUTO.pad);
+    if (to / from < VIZ_AUTO.minRatio) { // a very narrow sound (a single tone): open it up around its middle
+      const mid = Math.sqrt(from * to), half = Math.sqrt(VIZ_AUTO.minRatio);
+      from = mid / half; to = mid * half;
+      if (from < lo) { from = lo; to = Math.min(hi, lo * VIZ_AUTO.minRatio); }
+      if (to > hi) { to = hi; from = Math.max(lo, hi / VIZ_AUTO.minRatio); }
+    }
+    return [from, to];
+  }
+  // A step from the range the bars have now towards the detected one (k 0..1, the share of the way), on a logarithmic scale, so the bars
+  // glide to a new range instead of jumping.
+  function vizEaseRange(current, target, k) {
+    const t = Math.min(1, Math.max(0, k));
+    return [0, 1].map(i => current[i] * Math.pow(target[i] / current[i], t));
+  }
+  // The height of one bar, 0..1, from the analyser's byte values (0..255) over its bins: the loudest bin of the bar, the sensitivity (a share, 100 = normal)
+  // and a small lift towards the highs, which carry less energy than the bass.
+  function vizLevel(bytes, band, sens, pos) {
+    let m = 0;
+    for (let k = band[0]; k <= band[1]; k++) if (bytes[k] > m) m = bytes[k];
+    const tilt = 0.85 + 0.65 * Math.min(1, Math.max(0, pos));
+    return Math.min(1, Math.max(0, (m / 255) * tilt * (sens / 100)));
+  }
+
+  // The leaderboard's sort choices (the `order` of /leaderboard: [value, label]) and the rank each one shows in the # column, as [over everyone,
+  // inside the country that is filtered on]. A row carries all of these ranks; the one that matches the sorting is the one that reads 1, 2, 3 …
+  const LB_ORDERS = [['TotalPoints', 'Total points'], ['RawPoints', 'Raw points'], ['ExtremeCount', 'Extreme count'], ['Hardest', 'Hardest']];
+  const LB_RANK_KEYS = {
+    TotalPoints: ['rank', 'country_rank'], RawPoints: ['raw_rank', 'country_raw_rank'],
+    ExtremeCount: ['extremes_rank', 'country_extremes_rank'], Hardest: ['hardest_rank', 'country_hardest_rank'],
+  };
+  function leaderboardRank(row, order, inCountry) {
+    const keys = LB_RANK_KEYS[order] || LB_RANK_KEYS.TotalPoints;
+    const v = row && row[keys[inCountry ? 1 : 0]];
+    return Number.isFinite(v) ? v : 0;
+  }
+
+  // What the points what-if compares, per sorting, so a rank can be worked out against any way of sorting the leaderboard. Bigger is better:
+  // total points, raw points (without pack points), extreme count, and for Hardest the negated position of the hardest level (a smaller position
+  // is harder; nothing completed, or a level whose position is not known, is -Infinity). `positionOf(levelId)` gives a level's position or null.
+  function leaderboardScore(row, order, positionOf) {
+    if (!row) return -Infinity;
+    if (order === 'RawPoints') return (row.total_points || 0) - (row.pack_points || 0);
+    if (order === 'ExtremeCount') return row.extremes || 0;
+    if (order === 'Hardest') { const p = row.hardest && positionOf ? positionOf(row.hardest.level_id) : null; return Number.isFinite(p) ? -p : -Infinity; }
+    return row.total_points || 0;
+  }
+  // The same for the levels a person has: `total` (points in tenths, with extra points), `raw` (without them), `count` of levels, `best` position or null.
+  function whatIfScore(order, mine) {
+    if (order === 'RawPoints') return mine.raw;
+    if (order === 'ExtremeCount') return mine.count;
+    if (order === 'Hardest') return Number.isFinite(mine.best) ? -mine.best : -Infinity;
+    return mine.total;
+  }
+
+  return { LB_ORDERS, leaderboardRank, leaderboardScore, whatIfScore, clockText, vizBands, vizLevel, vizDetectRange, vizEaseRange, VIZ_RANGES, CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission, queueTotal, queuePosition, serverEta, addQueueSample, queueEta, formatEta, isWaitingSubmission, TAG_ROWS, TAG_ORDER, tagNames, normalizeTags, gdSongLink };
 });

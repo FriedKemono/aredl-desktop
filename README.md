@@ -54,9 +54,8 @@ read from here:
 
 - `GET /v2/api/users/@me` — used for sign-in verification, your profile, and
   finding your completed levels.
-- `GET /v2/api/aredl/profile/{id}` — used for the "look up a publisher"
-  feature (you gave `arepl/profile/`, which 404'd — I've assumed that was a
-  typo for `aredl/profile/`).
+- `GET /v2/api/{aredl|arepl}/profile/user/{id}` — used for profiles and the
+  "look up a publisher" feature.
 - `GET /v2/api/aredl/changelog/` — used for the Changelog tab.
 
 If any of these are wrong, everything else in the app still works — just
@@ -198,7 +197,7 @@ it again to everyone after adding big new features.
 The app covers both lists: Classic (`/api/aredl/...`) and Platformer (`/api/arepl/...`). The Demon List, Favourites,
 Followed levels, Personal list, Profile, Submissions, Changelog and the Leaderboard each have a
 Classic / Platformer dropdown, always starting on Classic. The Leaderboard also has a Players / Countries dropdown;
-clicking a country (or a flag) opens it in the Profile tab (`/api/aredl/country/{id}`, or `arepl` for platformer).
+clicking a country (or a flag) opens it in the Profile tab (`/api/aredl/profile/country/{id}`, or `arepl` for platformer).
 Favourites, followed levels and personal-list entries remember which list they belong to (`mode`); older ones count as Classic.
 
 ## Changelog

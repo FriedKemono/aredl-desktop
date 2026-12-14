@@ -242,3 +242,185 @@ test('checkSubmission builds the body of a record submission and names the first
   assert.equal(Pure.MOD_MENUS[0], 'None');
   assert.equal(Pure.MOD_MENUS.length, 12);
 });
+
+test('the submission queue: size, place, ETA from the server or from how the place moved', () => {
+  assert.equal(Pure.queueTotal(39973), 39973);
+  assert.equal(Pure.queueTotal({ total: 12 }), 12);
+  assert.equal(Pure.queueTotal({ count: '7' }), 7);
+  assert.equal(Pure.queueTotal([1, 2, 3]), 3);
+  assert.equal(Pure.queueTotal({ nothing: 1 }), null);
+  assert.equal(Pure.queueTotal(null), null);
+  assert.equal(Pure.queuePosition({ position: 5 }), 5);
+  assert.equal(Pure.queuePosition(9), 9);
+  assert.equal(Pure.queuePosition({}), null);
+  const now = 1e12;
+  assert.equal(Pure.serverEta({ eta_seconds: 60 }, now), 60000);
+  assert.equal(Pure.serverEta({ eta: new Date(now + 3600000).toISOString() }, now), 3600000);
+  assert.equal(Pure.serverEta({ position: 3 }, now), null);
+  // places seen over time: nothing to tell until the place went down over 10 minutes
+  const H = 3600000;
+  let list = Pure.addQueueSample(undefined, now, 1000);
+  assert.equal(Pure.queueEta(list, now), null);
+  list = Pure.addQueueSample(list, now + 5 * 60000, 990);
+  assert.equal(Pure.queueEta(list, now + 5 * 60000), null); // under 10 minutes
+  list = Pure.addQueueSample(list, now + H, 900); // 100 places in an hour
+  assert.equal(Math.round(Pure.queueEta(list, now + H) / H), 9); // 900 left at 100 an hour
+  assert.equal(Math.round(Pure.queueEta(list, now + 2 * H) / H), 8); // an hour later with no new sighting: 100 fewer to go
+  assert.deepEqual(Pure.addQueueSample(list, now + 2 * H, 2000), [{ t: now + 2 * H, pos: 2000 }]); // a place that went up starts over
+  assert.equal(Pure.queueEta(Pure.addQueueSample(Pure.addQueueSample(undefined, now, 50), now + H, 50), now + H), null); // not moving
+  assert.equal(Pure.addQueueSample(Array.from({ length: 60 }, (_, i) => ({ t: i, pos: 1000 - i })), 100, 10).length, 24);
+  assert.equal(Pure.formatEta(30 * 60000), 'under an hour');
+  assert.equal(Pure.formatEta(5 * H), 'about 5 hours');
+  assert.equal(Pure.formatEta(3 * 24 * H), 'about 3 days');
+  assert.equal(Pure.formatEta(21 * 24 * H), 'about 3 weeks');
+  assert.equal(Pure.formatEta(120 * 24 * H), 'about 4 months');
+  assert.equal(Pure.isWaitingSubmission('Pending'), true);
+  assert.equal(Pure.isWaitingSubmission('UnderReview'), true);
+  assert.equal(Pure.isWaitingSubmission('Accepted'), false);
+  assert.equal(Pure.isWaitingSubmission('Denied'), false);
+});
+
+test('tags arrive as ids or whole tags and are shown as names, in the usual order', () => {
+  const cube = '568dec20-9ed6-4709-9017-c60aafde0069', v21 = '8ef590da-0cb1-4da8-89c3-b7318067d2da', xl = '264239a1-9478-4560-a1f6-d68e7e43575c';
+  assert.deepEqual(Pure.tagNames([cube, xl, v21]), ['2.1', 'XL', 'Cube']);
+  assert.deepEqual(Pure.tagNames([cube.toUpperCase(), 'Wave', 'wave']), ['Cube', 'Wave']); // a name stays; a repeat is dropped
+  assert.deepEqual(Pure.tagNames(['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']), []); // an id nobody knows is not shown as a code
+  assert.deepEqual(Pure.tagNames([{ id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', name: 'Brand New', category: 'Other' }, cube]), ['Cube', 'Brand New']);
+  assert.deepEqual(Pure.tagNames(['bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb']), ['Brand New']); // learned from the whole tag
+  assert.deepEqual(Pure.tagNames(null), []);
+  // a whole answer: only lists called tags change, and the original is left alone
+  const raw = { levels: [{ name: 'A', tags: [cube, v21], nested: { tags: [xl] } }, { name: 'B', tags: ['Cube'] }], tags: undefined };
+  const out = Pure.normalizeTags(raw);
+  assert.deepEqual(out.levels[0].tags, ['2.1', 'Cube']);
+  assert.deepEqual(out.levels[0].nested.tags, ['XL']);
+  assert.equal(out.levels[1], raw.levels[1]); // nothing to change: the same object
+  assert.deepEqual(raw.levels[0].tags, [cube, v21]);
+  const list = [{ tags: [] }];
+  assert.equal(Pure.normalizeTags(list), list);
+  assert.equal(Pure.normalizeTags('text'), 'text');
+  assert.equal(Pure.TAG_ROWS.length, 66);
+  assert.equal(new Set(Pure.TAG_ROWS.map(r => r[0])).size, 66);
+});
+
+test('gdSongLink takes the https link of the song file from the game server record', () => {
+  const rec = (link) => `1~|~123~|~2~|~Song~|~4~|~Artist~|~5~|~7.2~|~10~|~${link}`;
+  assert.equal(Pure.gdSongLink(rec('https%3A%2F%2Faudio.ngfiles.com%2F1%2F123_song.mp3')), 'https://audio.ngfiles.com/1/123_song.mp3');
+  assert.equal(Pure.gdSongLink(rec('https://geometrydashfiles.b-cdn.net/music/123.ogg')), 'https://geometrydashfiles.b-cdn.net/music/123.ogg');
+  assert.equal(Pure.gdSongLink(rec('http%3A%2F%2Fexample.com%2Fa.mp3')), null); // not https
+  assert.equal(Pure.gdSongLink(rec('https%3A%2F%2Flocalhost%2Fa.mp3')), null);
+  assert.equal(Pure.gdSongLink(rec('https%3A%2F%2F127.0.0.1%2Fa.mp3')), null);
+  assert.equal(Pure.gdSongLink(rec('https%3A%2F%2Fuser%3Apw%40example.com%2Fa.mp3')), null);
+  assert.equal(Pure.gdSongLink(rec('')), null);
+  assert.equal(Pure.gdSongLink('-1'), null);
+  assert.equal(Pure.gdSongLink(null), null);
+});
+
+test('clockText writes a time as m:ss, h:mm:ss from an hour, and --:-- when the length is not known', () => {
+  assert.equal(Pure.clockText(0), '0:00');
+  assert.equal(Pure.clockText(75.9), '1:15');
+  assert.equal(Pure.clockText(3725), '1:02:05');
+  assert.equal(Pure.clockText(NaN), '--:--');
+  assert.equal(Pure.clockText(Infinity), '--:--');
+  assert.equal(Pure.clockText(-3), '--:--');
+});
+
+test('vizBands spaces the bars on a log scale inside the chosen range and stays inside the analyser', () => {
+  const full = Pure.vizBands(32, 48000, 2048, 'full');
+  assert.equal(full.length, 32);
+  full.forEach(([a, b], i) => { assert.ok(a >= 0 && b >= a && b <= 1023); if (i) assert.ok(a >= full[i - 1][0]); });
+  assert.ok(full[31][0] > full[0][1] * 10); // the highs are far above the bass
+  const bass = Pure.vizBands(8, 44100, 2048, 'bass');
+  assert.ok(bass[7][1] <= Math.ceil(250 / (44100 / 2048)) + 1); // nothing above about 250 Hz
+  assert.equal(Pure.vizBands(0, 44100, 2048, 'nope').length, 1); // a bad count or range still gives something usable
+});
+
+test('vizBands never gives a bar less than one bin, so the low bars do not repeat each other', () => {
+  for (const sr of [44100, 48000]) {
+    for (const n of [16, 64, 128]) {
+      const b = Pure.vizBands(n, sr, 2048, 'full');
+      const first = b.slice(0, 12).map(x => x.join('-'));
+      assert.equal(new Set(first).size, first.length, `${n} bars at ${sr}: the first bars repeat`);
+      b.forEach(([x, y], i) => { assert.ok(y >= x); if (i) assert.equal(x, b[i - 1][1] + 1, `${n} bars at ${sr}: bar ${i} does not follow bar ${i - 1}`); }); // each bin belongs to one bar
+    }
+  }
+});
+
+test('vizBands accepts a [lowest, highest] range and falls back for a bad one', () => {
+  const custom = Pure.vizBands(32, 48000, 2048, [100, 4000]);
+  const hz = 48000 / 2048;
+  assert.equal(custom.length, 32);
+  assert.ok(custom[0][0] >= Math.floor(100 / hz) && custom[31][1] <= Math.ceil(4000 / hz));
+  assert.deepEqual(Pure.vizBands(32, 48000, 2048, [NaN, 4000]), Pure.vizBands(32, 48000, 2048, 'full'));
+  assert.deepEqual(Pure.vizBands(32, 48000, 2048, [1, 2, 3]), Pure.vizBands(32, 48000, 2048, 'full'));
+});
+
+test('vizDetectRange finds the pitches the sound uses and stays inside the full range', () => {
+  const hz = 48000 / 2048;
+  const spectrum = (from, to, level = 150) => Float32Array.from({ length: 1024 }, (_, k) => (k * hz >= from && k * hz <= to ? level : 0));
+  const r = Pure.vizDetectRange(spectrum(60, 8000), 48000, 2048);
+  assert.ok(r[0] > 40 && r[0] < 80, `lowest ${r[0]}`); // (a bin is about 23 Hz wide)
+  assert.ok(r[1] >= 8000 && r[1] < 10000, `highest ${r[1]}`);
+  const wide = Pure.vizDetectRange(spectrum(0, 24000), 48000, 2048);
+  assert.ok(wide[0] >= 30 && wide[1] <= 16000);
+  assert.equal(Pure.vizDetectRange(new Float32Array(1024), 48000, 2048), null); // silence: no answer
+  assert.equal(Pure.vizDetectRange(spectrum(60, 8000, 20), 48000, 2048), null); // too quiet to tell
+  const tone = Pure.vizDetectRange(spectrum(1000, 1100), 48000, 2048); // one tone is opened up to at least two octaves
+  assert.ok(tone[1] / tone[0] >= 3.99 && tone[0] >= 30 && tone[1] <= 16000);
+  const low = Pure.vizDetectRange(spectrum(30, 120), 48000, 2048), top = Pure.vizDetectRange(spectrum(9000, 16000), 48000, 2048);
+  assert.ok(low[0] >= 30 && low[1] / low[0] >= 3.99);
+  assert.ok(top[1] <= 16000 && top[1] / top[0] >= 3.99);
+});
+
+test('vizDetectRange ignores a single stray bin and quiet bins next to loud ones', () => {
+  const hz = 48000 / 2048;
+  const levels = Float32Array.from({ length: 1024 }, (_, k) => (k * hz >= 100 && k * hz <= 3000 ? 160 : 0));
+  levels[Math.round(15000 / hz)] = 200; // a lone spike far above the rest
+  levels[Math.round(35 / hz)] = 200; // and one far below
+  const r = Pure.vizDetectRange(levels, 48000, 2048);
+  assert.ok(r[0] > 60 && r[1] < 5000, `${r}`);
+  const faint = Float32Array.from({ length: 1024 }, (_, k) => (k * hz < 1000 ? 200 : k * hz < 6000 ? 30 : 0)); // 30 is under a third of 200
+  assert.ok(Pure.vizDetectRange(faint, 48000, 2048)[1] < 1500);
+});
+
+test('vizEaseRange moves from the current range towards the target on a log scale', () => {
+  assert.deepEqual(Pure.vizEaseRange([30, 16000], [60, 4000], 0), [30, 16000]);
+  const full = Pure.vizEaseRange([30, 16000], [60, 4000], 1);
+  assert.ok(Math.abs(full[0] - 60) < 1e-9 && Math.abs(full[1] - 4000) < 1e-9);
+  const half = Pure.vizEaseRange([100, 10000], [400, 2500], 0.5);
+  assert.ok(Math.abs(half[0] - 200) < 1e-9 && Math.abs(half[1] - 5000) < 1e-9); // the geometric middle
+  assert.deepEqual(Pure.vizEaseRange([30, 16000], [60, 4000], 5), Pure.vizEaseRange([30, 16000], [60, 4000], 1)); // k stays between 0 and 1
+});
+
+test('vizLevel takes the loudest bin of a bar, applies the sensitivity and stays between 0 and 1', () => {
+  const bytes = new Uint8Array([0, 0, 128, 255, 10]);
+  assert.equal(Pure.vizLevel(bytes, [0, 1], 100, 0), 0);
+  assert.ok(Pure.vizLevel(bytes, [1, 3], 100, 0) <= 1);
+  assert.equal(Pure.vizLevel(bytes, [3, 3], 400, 1), 1);
+  assert.ok(Pure.vizLevel(bytes, [2, 2], 200, 0.5) > Pure.vizLevel(bytes, [2, 2], 100, 0.5));
+});
+
+test('leaderboardRank picks the rank that matches the sorting, over everyone or inside the country', () => {
+  const row = { rank: 1, raw_rank: 2, extremes_rank: 3, hardest_rank: 4, country_rank: 5, country_raw_rank: 6, country_extremes_rank: 7, country_hardest_rank: 8 };
+  assert.deepEqual(Pure.LB_ORDERS.map(o => o[0]), ['TotalPoints', 'RawPoints', 'ExtremeCount', 'Hardest']);
+  assert.deepEqual(Pure.LB_ORDERS.map(o => Pure.leaderboardRank(row, o[0], false)), [1, 2, 3, 4]);
+  assert.deepEqual(Pure.LB_ORDERS.map(o => Pure.leaderboardRank(row, o[0], true)), [5, 6, 7, 8]);
+  assert.equal(Pure.leaderboardRank(row, 'Nope', false), 1); // an unknown sorting reads as total points
+  assert.equal(Pure.leaderboardRank({}, 'Hardest', false), 0); // a missing rank is 0, never NaN
+  assert.equal(Pure.leaderboardRank(null, 'Hardest', true), 0);
+});
+
+test('leaderboardScore and whatIfScore compare a row and a person the same way for every sorting', () => {
+  const pos = (id) => ({ a: 1, b: 40 }[id] ?? null);
+  const row = { total_points: 5000, pack_points: 700, extremes: 12, hardest: { level_id: 'b' } };
+  assert.equal(Pure.leaderboardScore(row, 'TotalPoints', pos), 5000);
+  assert.equal(Pure.leaderboardScore(row, 'RawPoints', pos), 4300);
+  assert.equal(Pure.leaderboardScore(row, 'ExtremeCount', pos), 12);
+  assert.equal(Pure.leaderboardScore(row, 'Hardest', pos), -40);
+  assert.equal(Pure.leaderboardScore({ hardest: null }, 'Hardest', pos), -Infinity);
+  assert.equal(Pure.leaderboardScore({ hardest: { level_id: 'zzz' } }, 'Hardest', pos), -Infinity); // a level that is not known
+  assert.equal(Pure.leaderboardScore(null, 'TotalPoints', pos), -Infinity);
+  const mine = { total: 5200, raw: 4500, count: 13, best: 1 };
+  assert.deepEqual(['TotalPoints', 'RawPoints', 'ExtremeCount', 'Hardest'].map(o => Pure.whatIfScore(o, mine)), [5200, 4500, 13, -1]);
+  assert.equal(Pure.whatIfScore('Hardest', { best: null }), -Infinity);
+  assert.ok(Pure.whatIfScore('Hardest', mine) > Pure.leaderboardScore(row, 'Hardest', pos)); // a harder level (smaller position) scores higher
+});

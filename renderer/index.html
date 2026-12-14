@@ -284,6 +284,10 @@
           </div>
         </div>
         <p class="dim" style="margin:0;" id="lbInfo"></p>
+        <div class="legend lb-filters" id="lbFilters" hidden>
+          <span class="filter-pill active lb-country-chip" id="lbCountryChip" style="--c:var(--accent)"></span>
+          <button class="filter-pill filter-clear" id="lbCountryClear" type="button">Clear country filter</button>
+        </div>
       </div>
       <div class="lb-scroll"><div class="lb-table" id="lbTable"></div></div>
       <div class="lb-pager" id="lbPager"></div>
@@ -715,6 +719,95 @@
           </div>
         </div>
       </div>
+      <div class="settings-card wide" id="vizCard">
+        <h3>Music visualizer</h3>
+        <div class="setting-lines">
+          <div class="setting-line">
+            <div class="setting-label"><strong>Music visualizer</strong><small>Draws the sound of a nong or an original song that is being listened to along the bottom of the app. It does not appear for videos. It is not drawn while Reduce motion is on.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="vizOn"> Music visualizer</label>
+          </div>
+          <div class="setting-sep"><span>Shape</span></div>
+          <div class="setting-line viz-opt">
+            <div class="setting-label"><strong>Style</strong><small>How the sound is drawn.</small></div>
+            <select id="vizStyle" aria-label="Visualizer style">
+              <option value="bars">Bars</option>
+              <option value="rounded">Rounded bars</option>
+              <option value="mirror">Mirrored bars</option>
+              <option value="segments">Segments</option>
+              <option value="line">Line</option>
+              <option value="area">Filled area</option>
+            </select>
+          </div>
+          <div class="setting-line slider-line viz-opt">
+            <div class="setting-label"><strong>Height</strong><small>How tall the visualizer is at most.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizHeight" min="40" max="400" step="10" data-suffix="px" data-default="120"><output id="vizHeightOut"></output></div>
+          </div>
+          <div class="setting-line slider-line viz-opt" id="vizBarsLine">
+            <div class="setting-label"><strong>Bar count</strong><small>How many bars or segment columns. Lines and filled areas use it for their detail.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizBars" min="16" max="256" step="8" data-default="64"><output id="vizBarsOut"></output></div>
+          </div>
+          <div class="setting-line slider-line viz-opt" id="vizGapLine">
+            <div class="setting-label"><strong>Bar spacing</strong><small>The gap between bars, as a share of each bar’s width.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizGap" min="0" max="80" step="5" data-suffix="%" data-default="30"><output id="vizGapOut"></output></div>
+          </div>
+          <div class="setting-line viz-opt" id="vizPeaksLine">
+            <div class="setting-label"><strong>Peak caps</strong><small>A small cap above each bar that falls slowly after a peak.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="vizPeaks"> Peak caps</label>
+          </div>
+          <div class="setting-sep"><span>Colour</span></div>
+          <div class="setting-line viz-opt">
+            <div class="setting-label"><strong>Colour</strong><small>Accent colour follows the theme, including Adaptive Glass. Gradient shades from the accent colour to a neighbouring hue.</small></div>
+            <select id="vizColor" aria-label="Visualizer colour">
+              <option value="accent">Accent colour</option>
+              <option value="gradient">Accent gradient</option>
+              <option value="rainbow">Rainbow</option>
+              <option value="custom">Custom colour</option>
+            </select>
+          </div>
+          <div class="setting-line viz-opt" id="vizCustomLine">
+            <div class="setting-label"><strong>Custom colour</strong><small>Used when the colour is set to Custom colour.</small></div>
+            <div class="color-wrap"><input type="color" id="vizCustom" value="#ff6f00" aria-label="Visualizer custom colour"></div>
+          </div>
+          <div class="setting-line slider-line viz-opt">
+            <div class="setting-label"><strong>Opacity</strong><small>How see-through the visualizer is.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizOpacity" min="5" max="100" step="5" data-suffix="%" data-default="55"><output id="vizOpacityOut"></output></div>
+          </div>
+          <div class="setting-line viz-opt" id="vizGlowLine">
+            <div class="setting-label"><strong>Glow</strong><small>A soft glow around what is drawn. Not used in Lite mode.</small></div>
+            <label class="checkbox-wrap"><input type="checkbox" id="vizGlow"> Glow</label>
+          </div>
+          <div class="setting-sep"><span>Response</span></div>
+          <div class="setting-line viz-opt">
+            <div class="setting-label"><strong>Frequency range</strong><small>Which part of the sound is shown. Auto listens to the first seconds of a song, finds the range it really uses, spreads every bar across it and keeps that range for the rest of the song. The other choices are fixed: all of it, only the bass, the range of a voice, or only the highs.</small></div>
+            <select id="vizRange" aria-label="Visualizer frequency range">
+              <option value="auto">Auto</option>
+              <option value="full">Full range</option>
+              <option value="bass">Bass</option>
+              <option value="voice">Voice</option>
+              <option value="treble">Treble</option>
+            </select>
+          </div>
+          <div class="setting-line slider-line viz-opt">
+            <div class="setting-label"><strong>Sensitivity</strong><small>How strongly the bars react. Higher values make quiet songs fill the height.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizSens" min="25" max="400" step="5" data-suffix="%" data-default="100"><output id="vizSensOut"></output></div>
+          </div>
+          <div class="setting-line slider-line viz-opt">
+            <div class="setting-label"><strong>Smoothing</strong><small>How gently the bars rise and fall. Low values are sharp and jumpy, high values are slow and flowing.</small></div>
+            <div class="slider-wrap"><input type="range" id="vizSmooth" min="0" max="95" step="5" data-suffix="%" data-default="75"><output id="vizSmoothOut"></output></div>
+          </div>
+          <div class="setting-line viz-opt">
+            <div class="setting-label"><strong>Frame rate</strong><small>60 frames a second is smoother, 30 uses less of the computer.</small></div>
+            <select id="vizFps" aria-label="Visualizer frame rate">
+              <option value="60">60 frames a second</option>
+              <option value="30">30 frames a second</option>
+            </select>
+          </div>
+          <div class="setting-line viz-opt">
+            <div class="setting-label"><strong>Reset the visualizer</strong><small>Puts every visualizer option back to its default. The visualizer stays on or off as it is.</small></div>
+            <div class="transfer-btns"><button class="btn btn-ghost small-btn" id="vizReset" type="button">Reset options</button></div>
+          </div>
+        </div>
+      </div>
       <div class="settings-card wide" id="gdFolderCard">
         <h3>Geometry Dash folder</h3>
         <div class="setting-lines">
@@ -905,7 +998,10 @@
           </div>
           <div class="setting-line">
             <div class="setting-label"><strong>Saved level data</strong><small id="levelCacheInfo">Counting…</small></div>
-            <button class="btn btn-ghost small-btn" id="levelCacheClear">Clear</button>
+            <div class="transfer-btns">
+              <button class="btn btn-ghost small-btn debug-info" id="levelTagExport" title="Save a file with every tag id and its name">Export tags…</button>
+              <button class="btn btn-ghost small-btn" id="levelCacheClear">Clear</button>
+            </div>
           </div>
           </div>
           <div class="setting-line line-stack">
@@ -1170,6 +1266,7 @@
 </div>
 </template>
 
+<canvas id="vizCanvas" class="viz-canvas" aria-hidden="true" hidden></canvas>
 <div id="statusDock" class="status-dock" role="status" aria-live="polite"></div>
 <script src="countries.js"></script>
 <script src="releases.js"></script>
@@ -1184,6 +1281,7 @@
   <script src="queue.js"></script>
 <script src="preview.js"></script>
 <script src="hover-sound.js"></script>
+<script src="music-viz.js"></script>
 <script src="tour.js"></script>
 <script src="whatsnew.js"></script>
 </body>

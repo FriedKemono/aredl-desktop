@@ -7,7 +7,7 @@
   const HOVER_SOUND_SELECTOR = [
     '.setting-line', '.list-row', 'button', '.btn', '.nav-btn', '.tab-btn', '.fx-listchip', '.fx-listrow', '.palette-row', '.dd-btn', '.dd-opt',
     '.ctx-item', '.checkbox-wrap', '.notif-item', '.change-entry', '.submission-card', '.fav-card', '.theme-card', '.completed-banner',
-    '.pack-chip', '.settings-section', '.settings-card > h3', 'a[data-jump]', '.pl-result', '.fx-tile', '.fx-pick', '.stat-tab', 'summary',
+    '.pack-chip', '.settings-section', '.settings-card > h3', 'a[data-jump]', '.pl-result', '.fx-tile', '.fx-pick', '.stat-tab', 'summary', '.seek-track', '[data-lb-country]',
   ].join(',');
   let ctx = null, last = null, lastAt = 0;
   const volume = () => { const v = Number(appSettings.hoverSoundVolume); return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : 30; };

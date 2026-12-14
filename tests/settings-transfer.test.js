@@ -21,6 +21,7 @@ test('the new settings are synced and check their values', () => {
 test('what was measured on one computer is not synced', () => {
   assert.equal(SPEC.rateLimitHits, undefined);
   assert.equal(SPEC.rateLimitPeaks, undefined);
+  assert.equal(SPEC.subQueueSamples, undefined); // measured on this computer
   assert.equal(SPEC.recentLevels, undefined); // what was opened on this computer
 });
 
@@ -95,4 +96,24 @@ test('hover sound settings are checked', () => {
   assert.equal(SPEC.hoverSounds.check(true), true);
   assert.equal(SPEC.hoverSounds.check('yes'), undefined);
   assert.equal(SPEC.hoverSoundVolume.check(250), 100);
+});
+
+test('the music visualizer options are checked and kept inside their ranges', () => {
+  assert.equal(SPEC.vizOn.check(true), true);
+  assert.equal(SPEC.vizOn.check('yes'), undefined);
+  assert.equal(SPEC.vizStyle.check('mirror'), 'mirror');
+  assert.equal(SPEC.vizStyle.check('spiral'), undefined);
+  assert.equal(SPEC.vizHeight.check(9000), 400);
+  assert.equal(SPEC.vizBars.check(2), 16);
+  assert.equal(SPEC.vizSens.check(1), 25);
+  assert.equal(SPEC.vizSmooth.check(120), 95);
+  assert.equal(SPEC.vizOpacity.check(0), 5);
+  assert.equal(SPEC.vizColor.check('rainbow'), 'rainbow');
+  assert.equal(SPEC.vizCustom.check('#FF6F00'), '#ff6f00');
+  assert.equal(SPEC.vizCustom.check('orange'), undefined);
+  assert.equal(SPEC.vizRange.check('bass'), 'bass');
+  assert.equal(SPEC.vizRange.check('auto'), 'auto');
+  assert.equal(SPEC.vizRange.check('wide'), undefined);
+  assert.equal(SPEC.vizFps.check(30), 30);
+  assert.equal(SPEC.vizFps.check(45), undefined);
 });

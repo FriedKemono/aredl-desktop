@@ -68,6 +68,11 @@ const API_BASE = 'https://api.aredl.net/v2/api';
 // Classic levels live under /aredl/..., platformer ones under /arepl/... - the same endpoints otherwise.
 const apiPrefix = (mode) => (mode === 'platformer' ? 'arepl' : 'aredl');
 const Pure = require('./renderer/pure.js'); // small pure functions shared with the page and the tests
+// Every answer an api: channel sends to a page has its tags as names (AREDL sends ids). What is saved on disk keeps the ids.
+{
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, fn) => handle(channel, typeof channel === 'string' && channel.startsWith('api:') ? async (...args) => Pure.normalizeTags(await fn(...args)) : fn);
+}
 const ENDPOINTS = {
   levels: (mode) => `${API_BASE}/${apiPrefix(mode)}/levels/?exclude_pending=false&exclude_removed=false`,
   levelDetail: (levelId, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}`, // confirmed by user
@@ -76,16 +81,17 @@ const ENDPOINTS = {
   levelRecords: (levelId, page, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}/records?page=${page}&per_page=100`, // confirmed endpoint; 100 per page means fewer requests (the page shows 50 at a time either way)
   submissions: (mode) => `${API_BASE}/${apiPrefix(mode)}/submissions/@me`, // confirmed by user
   createSubmission: (mode) => `${API_BASE}/${apiPrefix(mode)}/submissions`, // POST, signed in (the form of the Submissions tab)
+  submissionsQueue: (mode) => `${API_BASE}/${apiPrefix(mode)}/submissions/queue`, // how many submissions are waiting
   submissionQueue: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/submissions/${id}/queue`, // confirmed by user
   notifications: `${API_BASE}/users/@me/notifications`, // one feed for the account, not per list
-  profile: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/profile/${id}`,
+  profile: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/profile/user/${id}`, // a player's profile: /{list}/profile/user/{id}
   changelog: (page, mode) => `${API_BASE}/${apiPrefix(mode)}/changelog?page=${page}`,
   packTiers: (mode) => `${API_BASE}/${apiPrefix(mode)}/pack-tiers`,
   levelPacks: (levelId, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}/packs`,
   customCopies: (levelId, mode) => `${API_BASE}/${apiPrefix(mode)}/levels/${levelId}/custom-copies`, // one level's custom copies (confirmed)
-  leaderboard: (page, mode, per = 50) => `${API_BASE}/${apiPrefix(mode)}/leaderboard?page=${page}&per_page=${per}`,
+  leaderboard: (page, mode, per = 50, order = null, country = null) => `${API_BASE}/${apiPrefix(mode)}/leaderboard?page=${page}&per_page=${per}${order ? `&order=${order}` : ''}${country ? `&country_filter=${country}` : ''}`, // order: RawPoints | ExtremeCount | Hardest (TotalPoints is what the server uses when none is given); country: an ISO 3166-1 numeric code
   countries: (page, mode) => `${API_BASE}/${apiPrefix(mode)}/leaderboard/countries?page=${page}&per_page=50`,
-  country: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/country/${encodeURIComponent(id)}`,
+  country: (id, mode) => `${API_BASE}/${apiPrefix(mode)}/profile/country/${encodeURIComponent(id)}`, // a country's profile: /{list}/profile/country/{id}
 };
 
 const CHANGELOG_PAGE_SIZE = 20;
@@ -1506,6 +1512,7 @@ ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
 //  - The folder is the setting `gdSongsDir` (found automatically, or chosen by hand). It is not synced: it is a path on this computer.
 // ---------------------------------------------------------------------------
 const gdSongs = require('./gd-songs');
+const { PreviewStream } = require('./preview-stream');
 const nongIndex = require('./nong-index');
 const NONG_FRESH_MS = 12 * 60 * 60 * 1000, NONG_MAX_BYTES = 150 * 1024 * 1024;
 const nongFile = () => path.join(userDataDir(), 'nong-index.json');
@@ -1677,9 +1684,11 @@ async function downloadNongBuffer(entry, what) {
 
 // Listening to a nong: it is downloaded to a temporary file, played by the app itself (never through Geometry Dash or Jukebox), and the file
 // is deleted as soon as the playback stops (nong:preview-end). Every file is also removed when the app quits, and any left over from an
-// earlier run when it starts.
+// earlier run when it starts. The file is played WHILE it downloads (preview-stream.js): the page is told as soon as the first part is on disk.
 const PREVIEW_PREFIX = 'aredl-preview-';
+const PREVIEW_HEAD_START = 64 * 1024; // how much is on disk before the player is started (a few seconds of a normal song)
 const previews = new Map(); // id -> file: downloaded to be listened to and not deleted yet
+const previewStreams = new Map(); // id -> PreviewStream (the download and what the player is handed)
 async function removePreviewFile(file) { // the player may still hold the file for a moment, so a failed delete is tried again
   for (let i = 0; i < 8; i++) {
     try { fs.unlinkSync(file); return true; } catch (e) { if (e.code === 'ENOENT') return true; await new Promise(r => setTimeout(r, 250)); }
@@ -1687,45 +1696,104 @@ async function removePreviewFile(file) { // the player may still hold the file f
   return false;
 }
 try { for (const f of fs.readdirSync(app.getPath('temp'))) if (f.startsWith(PREVIEW_PREFIX)) { try { fs.unlinkSync(path.join(app.getPath('temp'), f)); } catch { /* in use */ } } } catch { /* no temp folder to look in */ }
-app.on('will-quit', () => { for (const f of previews.values()) { try { fs.unlinkSync(f); } catch { /* already gone */ } } previews.clear(); });
+app.on('will-quit', () => { for (const st of previewStreams.values()) st.abort(); previewStreams.clear(); for (const f of previews.values()) { try { fs.unlinkSync(f); } catch { /* already gone */ } } previews.clear(); });
 // The page is served from http://127.0.0.1, so it cannot open a file:// address: the player gets the file from the local server instead (only a file
-// downloaded for listening, by its random id; ranges are answered so the player can seek).
+// downloaded for listening, by its random id; ranges are answered so the player can seek, and what has not arrived yet is waited for).
 const PREVIEW_TYPES = { mp3: 'audio/mpeg', ogg: 'audio/ogg', flac: 'audio/flac', wav: 'audio/wav', m4a: 'audio/mp4' };
 function servePreview(req, res, id) {
-  const file = /^[0-9a-f]{16}$/.test(id) ? previews.get(id) : null;
-  if (!file) { res.writeHead(404); res.end(); return; }
-  fs.stat(file, (err, st) => {
-    if (err || !st.isFile()) { res.writeHead(404); res.end(); return; }
-    let start = 0, end = st.size - 1, status = 200;
-    const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
-    if (m && (m[1] !== '' || m[2] !== '')) {
-      if (m[1] === '') { start = Math.max(0, st.size - Number(m[2])); } else { start = Number(m[1]); if (m[2] !== '') end = Math.min(end, Number(m[2])); }
-      if (!(start <= end) || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); res.end(); return; }
-      status = 206;
-    }
-    const head = { 'Content-Type': PREVIEW_TYPES[path.extname(file).slice(1)] || 'application/octet-stream', 'Accept-Ranges': 'bytes', 'Content-Length': end - start + 1, 'Cache-Control': 'no-store' };
-    if (status === 206) head['Content-Range'] = `bytes ${start}-${end}/${st.size}`;
-    res.writeHead(status, head);
-    const stream = fs.createReadStream(file, { start, end });
-    res.on('close', () => stream.destroy()); // lets go of the file when the player stops reading, so it can be deleted
-    stream.pipe(res);
-  });
+  const stream = /^[0-9a-f]{16}$/.test(id) ? previewStreams.get(id) : null;
+  if (!stream) { res.writeHead(404); res.end(); return; }
+  stream.serve(req, res);
 }
+// Starts listening to a download that was answered (`res`, already logged): the first bytes decide whether it is audio, the rest is written to a
+// temporary file while it arrives, and this answers { ok, id, url } as soon as PREVIEW_HEAD_START is on disk. `fetchRange(start, end)` asks the
+// origin for one range (logged by the caller's wording) for a player that jumps ahead of the download. A download without a known length is
+// answered when it is complete, as before.
+async function openPreviewStream(res, controller, { notAudio, fetchRange }) {
+  const len = Number(res.headers.get('content-length')), encoded = res.headers.get('content-encoding');
+  const total = Number.isFinite(len) && len > 0 && (!encoded || encoded === 'identity') ? len : null;
+  if (total != null && total > NONG_MAX_BYTES) { controller.abort(); return { ok: false, error: 'The file is larger than 150 MB, so it was not downloaded.' }; }
+  if (!res.body) return { ok: false, error: 'The download was empty or too large.' };
+  const reader = res.body.getReader();
+  let head = Buffer.alloc(0);
+  while (head.length < 16) { // enough to tell what kind of file it is
+    const { done, value } = await reader.read();
+    if (done) break;
+    head = Buffer.concat([head, Buffer.from(value)]);
+  }
+  if (!head.length) return { ok: false, error: 'The download was empty or too large.' };
+  const kind = gdSongs.audioKind(head);
+  if (!kind) { controller.abort(); try { await reader.cancel(); } catch { /* already over */ } return { ok: false, error: notAudio }; }
+  const id = require('crypto').randomBytes(8).toString('hex'), file = path.join(app.getPath('temp'), `${PREVIEW_PREFIX}${id}.${kind}`);
+  const stream = new PreviewStream({
+    file, total, contentType: PREVIEW_TYPES[kind], maxBytes: NONG_MAX_BYTES,
+    fetchRange: total != null ? fetchRange : null,
+    onProgress: (p) => sendToMain('nong:preview-progress', { id, ...p }), // (the seek bar shows how much has downloaded)
+  });
+  previews.set(id, file); previewStreams.set(id, stream);
+  stream.start(reader, head, controller);
+  const ok = await stream.ready(total != null ? Math.min(total, PREVIEW_HEAD_START) : Infinity, total != null ? 20000 : 0);
+  if (!ok) {
+    const why = stream.failed || (stream.aborted ? 'The download was stopped.' : 'The download was too slow to start.');
+    stream.abort(); await stream.running; previewStreams.delete(id);
+    if (await removePreviewFile(file)) previews.delete(id);
+    return { ok: false, error: why };
+  }
+  return { ok: true, id, url: `http://127.0.0.1:${localServerPort}/_preview/${id}`, total };
+}
+// The signal of a listening download: it can be stopped from outside, and gives up after 3 minutes like the other downloads.
+function previewAbort() { const controller = new AbortController(); return { controller, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]) }; }
 ipcMain.handle('nong:preview', async (_e, key) => {
   try {
     if (typeof key !== 'string' || key.length > 100) return { ok: false, error: 'Invalid request.' };
     const idx = await loadNongIndex(), entry = idx.byKey.get(key);
     if (!entry || !nongIndex.isDownloadUrl(entry.url)) return { ok: false, error: 'That nong is not in the list any more.' };
-    const dl = await downloadNongBuffer(entry, 'to listen to it');
-    if (dl.error) return { ok: false, error: dl.error };
-    const id = require('crypto').randomBytes(8).toString('hex'), file = path.join(app.getPath('temp'), `${PREVIEW_PREFIX}${id}.${dl.kind}`);
-    fs.writeFileSync(file, dl.buf);
-    previews.set(id, file);
-    return { ok: true, id, url: `http://127.0.0.1:${localServerPort}/_preview/${id}` };
+    const { controller, signal } = previewAbort();
+    const res = await miscFetch(entry.url, { signal }, 'Song File Hub nong download (to listen to it)');
+    if (!res.ok) { controller.abort(); return { ok: false, error: `Song File Hub answered HTTP ${res.status}.` }; }
+    return await openPreviewStream(res, controller, {
+      notAudio: 'Song File Hub did not send an audio file, so nothing was saved.',
+      fetchRange: async (start, end) => { // the player jumped ahead of the download (a seek): only that part is asked for
+        const r = await miscFetch(entry.url, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(30000) }, 'Song File Hub nong download (to listen to it, skipping ahead)');
+        if (r.status === 206 && Number(r.headers.get('content-length')) === end - start + 1) return r;
+        try { await r.body.cancel(); } catch { /* nothing to cancel */ }
+        return null;
+      },
+    });
+  } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
+});
+// Listening to the ORIGINAL song of a song menu (the Original row): the game server's record of the song has the link of its file. The record is
+// asked for, then the file is downloaded to a temporary file and played the way a nong is (see nong:preview); both requests are logged.
+ipcMain.handle('song:preview', async (_e, rawId) => {
+  try {
+    const songId = Number(rawId);
+    if (!Number.isInteger(songId) || songId < 1 || songId > 9999999) return { ok: false, error: 'This song has no file to listen to.' };
+    const info = await miscFetch('https://www.boomlings.com/database/getGJSongInfo.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' },
+      body: `songID=${songId}&secret=Wmfd2893gb7`,
+      signal: AbortSignal.timeout(8000),
+    }, `Looked up song ${songId} on the game server (to listen to it)`, (t) => (Pure.gdSongLink(t) ? 'Received: the link of the song file' : `Received: no link (reply “${String(t).trim().slice(0, 40)}”)`));
+    const link = info.ok ? Pure.gdSongLink(await info.text()) : null;
+    if (!link) return { ok: false, error: 'The game server has no file for this song.' };
+    const { controller, signal } = previewAbort();
+    const res = await miscFetch(link, { signal }, `Original song download (song ${songId}, to listen to it)`);
+    if (!res.ok) { controller.abort(); return { ok: false, error: `The song’s file could not be downloaded (HTTP ${res.status}).` }; }
+    return await openPreviewStream(res, controller, {
+      notAudio: 'The song’s link did not give an audio file.',
+      fetchRange: async (start, end) => { // the player jumped ahead of the download (a seek): only that part is asked for
+        const r = await miscFetch(link, { headers: { Range: `bytes=${start}-${end}` }, signal: AbortSignal.timeout(30000) }, `Original song download (song ${songId}, to listen to it, skipping ahead)`);
+        if (r.status === 206 && Number(r.headers.get('content-length')) === end - start + 1) return r;
+        try { await r.body.cancel(); } catch { /* nothing to cancel */ }
+        return null;
+      },
+    });
   } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
 });
 ipcMain.handle('nong:preview-end', async (_e, id) => {
   const file = typeof id === 'string' ? previews.get(id) : null;
+  const stream = typeof id === 'string' ? previewStreams.get(id) : null;
+  if (stream) { stream.abort(); await stream.running; previewStreams.delete(id); } // (stops the download and lets go of the file, so it can be deleted)
   if (file && await removePreviewFile(file)) previews.delete(id);
   return { ok: true };
 });
@@ -1947,6 +2015,82 @@ ipcMain.handle('levelDl:start', (e, payload) => {
   levelDlRun(list, kinds).catch(() => { levelDl.running = false; levelDlSend(true); });
   return { ok: true, total: list.length };
 });
+// Settings › Saved level data › Export tags: a file listing every tag id of the saved level lists with its name and category.
+// The names come from saved level details; for any id still without one, a level that has it is asked for (one at a time, slowly; the
+// requests show in the request log). It also holds a sample of a list entry and of a detail answer, to show how the data is shaped.
+ipcMain.handle('levelData:exportTags', async (e) => {
+  if (!fromApp(e)) return { ok: false, error: 'Not allowed' };
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export tags',
+    defaultPath: path.join(app.getPath('documents'), 'aredl-tags.json'),
+    filters: [{ name: 'JSON', extensions: ['json'] }],
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  try {
+    const tags = new Map(); // id -> { id, list_id, name, description, category }
+    const noteTag = (t) => {
+      if (t && typeof t === 'object' && typeof t.id === 'string' && typeof t.name === 'string' && !tags.has(t.id)) {
+        tags.set(t.id, { id: t.id, list_id: t.list_id ?? null, name: t.name, description: t.description ?? null, category: t.category ?? null });
+        return true;
+      }
+      return false;
+    };
+    const idOf = (t) => (typeof t === 'string' ? t : (t && typeof t.id === 'string' ? t.id : null));
+    const levels = []; // { mode, id (the game level id, as the detail request asks), tagIds }
+    let sampleListLevel = null;
+    for (const mode of ['classic', 'platformer']) {
+      let list = [];
+      try { const c = JSON.parse(await fs.promises.readFile(levelsCacheFile(mode), 'utf8')); if (c && Array.isArray(c.levels)) list = c.levels; } catch { /* not saved */ }
+      for (const l of list) {
+        if (!l || typeof l !== 'object') continue;
+        if (!sampleListLevel && Array.isArray(l.tags) && l.tags.length) sampleListLevel = { mode, level: l };
+        (Array.isArray(l.tags) ? l.tags : []).forEach(noteTag);
+        const tagIds = (Array.isArray(l.tags) ? l.tags : []).map(idOf).filter(Boolean);
+        if (tagIds.length && l.level_id != null) levels.push({ mode, id: l.level_id, tagIds });
+      }
+    }
+    let sampleDetail = null;
+    for (const [, item] of lsOf('detail').items) {
+      const d = item && item.v;
+      if (d && Array.isArray(d.tags)) { if (!sampleDetail && d.tags.length) sampleDetail = d; d.tags.forEach(noteTag); }
+    }
+    const wanted = new Set(levels.flatMap(l => l.tagIds));
+    const missing = () => [...wanted].filter(id => !tags.has(id));
+    let requests = 0, dry = 0;
+    const used = new Set();
+    while (missing().length && requests < 80 && dry < 6) {
+      const need = new Set(missing());
+      let best = null, bestN = 0;
+      for (const l of levels) {
+        if (used.has(`${l.mode}:${l.id}`)) continue;
+        const n = l.tagIds.filter(id => need.has(id)).length;
+        if (n > bestN) { best = l; bestN = n; }
+      }
+      if (!best) break;
+      used.add(`${best.mode}:${best.id}`);
+      requests++;
+      let before = tags.size;
+      try {
+        const d = await LEVEL_LOADERS.detail(best.mode, best.id);
+        if (d && Array.isArray(d.tags)) { if (!sampleDetail && d.tags.length) sampleDetail = d; d.tags.forEach(noteTag); }
+      } catch { /* the next level is tried */ }
+      dry = tags.size > before ? 0 : dry + 1;
+      await new Promise(r => setTimeout(r, 150));
+    }
+    const out = {
+      app: app.getVersion(),
+      exportedAt: new Date().toISOString(),
+      tags: [...tags.values()].sort((a, b) => String(a.list_id).localeCompare(String(b.list_id)) || String(a.category).localeCompare(String(b.category)) || a.name.localeCompare(b.name, undefined, { numeric: true })),
+      unresolvedTagIds: missing(),
+      requestsMade: requests,
+      sample: { listEntry: sampleListLevel, detail: sampleDetail },
+    };
+    fs.writeFileSync(filePath, JSON.stringify(out, null, 2), 'utf8');
+    return { ok: true, path: filePath, tags: out.tags.length, unresolved: out.unresolvedTagIds.length, requests };
+  } catch (err) {
+    return { ok: false, error: `Couldn’t save the file: ${err.message}` };
+  }
+});
 ipcMain.handle('levelDl:stop', (e) => { if (!fromApp(e)) return false; levelDl.stop = true; return true; });
 ipcMain.handle('levelDl:status', (e) => (fromApp(e) ? { ...levelDl } : null));
 
@@ -1992,7 +2136,12 @@ ipcMain.handle('yt:search', async (e, query) => {
   while ((m = re.exec(html)) && ids.length < 10) if (!ids.includes(m[1])) ids.push(m[1]);
   return { ids };
 });
-ipcMain.handle('api:getLeaderboard', async (_e, page, mode, per) => apiFetch(ENDPOINTS.leaderboard(page || 1, mode, [50, 100].includes(Number(per)) ? Number(per) : 50)));
+const LEADERBOARD_ORDERS = Pure.LB_ORDERS.map(o => o[0]).filter(o => o !== 'TotalPoints'); // (TotalPoints is the server's default, so it is left out of the request)
+ipcMain.handle('api:getLeaderboard', async (_e, page, mode, per, order, country) => {
+  const o = LEADERBOARD_ORDERS.includes(order) ? order : null;
+  const c = Number.isInteger(country) && country > 0 && country < 1000 ? country : null;
+  return apiFetch(ENDPOINTS.leaderboard(page || 1, mode, [50, 100].includes(Number(per)) ? Number(per) : 50, o, c));
+});
 ipcMain.handle('api:getCountries', async (_e, page, mode) => apiFetch(ENDPOINTS.countries(page || 1, mode)));
 ipcMain.handle('api:getCountry', async (_e, id, mode) => apiFetch(ENDPOINTS.country(id, mode)));
 
@@ -2047,6 +2196,7 @@ ipcMain.on('log:pic', (_e, url, ok) => {
   logRequest({ kind: 'misc', what, url, status: ok ? 200 : 404, ok: true, timestamp: Date.now() });
 });
 
+ipcMain.handle('api:getSubmissionsQueue', async (_e, mode) => apiFetch(ENDPOINTS.submissionsQueue(mode === 'platformer' ? 'platformer' : 'classic')));
 ipcMain.handle('api:getSubmissions', async (_e, mode) => apiFetch(ENDPOINTS.submissions(mode), { requireAuth: true }));
 // Sends a record submission. The page checks the form first; the same check runs here before anything leaves the computer.
 ipcMain.handle('api:createSubmission', async (_e, input) => {
