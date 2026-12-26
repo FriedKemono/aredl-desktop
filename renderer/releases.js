@@ -9,6 +9,57 @@
 // ---------------------------------------------------------------------------
 const APP_RELEASES = [
   {
+    version: '1.4.1',
+    date: '26-12-2026',
+    title: 'Stats, random levels and image cards in Discord',
+    items: [
+      ['new', 'The bot has /stats, /random and /image, which sends the app’s export cards with your saved card options.', 'More bot commands', 'discord-webhook'],
+      ['new', 'Level options in the bot: follow, favourite, or add to an existing or new list.', 'Level options', 'discord-webhook'],
+      ['new', 'The bot can send normal messages instead of private ones, keeping one of each panel per session.'],
+      ['improved', 'Only one computer can host the bot, checked through Google Drive. Bot and webhook settings are no longer synced or exported.'],
+    ],
+  },
+  {
+    version: '1.4.0',
+    date: '25-12-2026',
+    title: 'Discord notifications and bot',
+    items: [
+      ['new', 'The Notifications tab can send new levels, followed level changes and AREDL notifications to Discord, through a channel webhook or as a direct message from your own bot.', 'Discord messages', 'discord-webhook'],
+      ['new', 'Each Discord message type has its own text with variables, colour, picture and link button, with a live preview.', 'Message editor', 'discord-webhook'],
+      ['new', 'Your bot can answer commands while the app is running: browse the list, search levels with rough spelling, follow and unfollow them, see your followed levels and submissions with their queue position, show level videos, play NONGs show your personal list, song details and the original song. /settings picks which level pictures are used, /changelog shows list changes with filters, and each message takes its side colour from its picture.', 'Bot commands', 'discord-webhook'],
+      ['improved', 'On Windows, the installer closes the app if it is running, and its progress bar uses the app’s colours.'],
+    ],
+  },
+  {
+    version: '1.3.8',
+    date: '21-12-2026',
+    title: 'More filters and tag descriptions',
+    items: [
+      ['new', 'The list has more filters under the tag button: ranges for position, list points and GDDL tier, EDEL rating (any, rated, not rated, pending), two-player, raw footage required, favourited and followed. They work together with the tags, the EDEL range, the search box and the status menu, count on the tag button, are cleared by Clear all, and are kept in a saved filter (which Pick a level also uses).', 'More filters', 'more-filters'],
+      ['new', 'The search box has new keys: points:, edel: (a range, none or pending), gddl:, nlw:, 2p:, raw:, fav:, followed: and desc:. points:, edel: and gddl: take the same forms as pos: (50, 1-75, >150, <=20). The i next to the search box lists them all.', 'Search keys', 'search-keys'],
+      ['new', 'Hovering over a tag shows its description: in the tag filter, under a level’s video and in the multi-select. The descriptions come from the level details the app loads anyway and are saved on the computer. A Load descriptions button in the tag filter reads the missing ones from a few levels (each request shows in the request log).', 'Tag descriptions', 'tag-descriptions'],
+      ['improved', 'Every note on the Personal list’s Notes page keeps a click history. Each click of the + and − is recorded with its sign, the day the counter went to, and the date and time. The History button under the counter shows the newest clicks first, 20 at a time, and a note keeps its latest 500 clicks. The history is part of the notes in exports and sync.', 'Notes click history', 'notes-history'],
+    ],
+  },
+  {
+    version: '1.3.7',
+    date: '17-12-2026',
+    title: 'Death Tracker skull',
+    items: [
+      ['new', 'If the Geode mod Death Tracker (elohmrow.death_tracker) is installed, levels it has data for get a skull button in the Personal list, on completed levels and on runs. It opens a large window with one session picker at the top (All, then 1/…, 2/… from the newest session) that controls everything below it: the mod’s attempts, playtime and From 0, Runs, To 100 and Best runs lists, next to a graph of the pass rate or the reach rate per percent (from 0, runs, or both). Opened from a run, that run is marked in the Runs list and shaded in the graph. The data is read from the Geometry Dash folder the app already uses (read only, no requests).', 'Death Tracker', 'death-tracker'],
+      ['fixed', 'Rank history now works out the rank of the account’s completions or of the personal list against the leaderboard, instead of reading the rank numbers from the profile, and the graph has a Based on choice for the two.', 'Rank history', 'rank-history'],
+    ],
+  },
+  {
+    version: '1.3.6',
+    date: '15-12-2026',
+    title: 'Rank history and personal list notes',
+    items: [
+      ['new', 'Each time the app runs, the leaderboard rank of the account’s completions and of the personal list is worked out for both lists, for every sorting (total points, raw points, extreme count, hardest level), over everyone and inside the account’s country, and saved. The Personal list stats have a Rank history tab that draws it as a graph, with a choice of source (completions or personal list), sorting and country, the current and best rank, and the change since the first record. Ranks are worked out from level points, so pack points are not counted. The leaderboard requests appear in the request log, and the records are included in backups and sync.', 'Rank history', 'rank-history'],
+      ['new', 'The Personal list has a Notes button that opens a page where a level from the list can be added. Under each level are a text box for notes and a day counter. The + adds a day and asks first when a day was already added today, the − always asks first, and the time of the last click is shown under the counter. Notes are included in backups and sync.', 'Personal list notes', 'personal-notes'],
+    ],
+  },
+  {
     version: '1.3.5',
     date: '14-12-2026',
     title: 'Tag names, tag export, original song playback, music visualizer, seek bar, profile loading, faster listening, leaderboard sorting and country filter, what-if ranking, and Mac trackpad swipe navigation',
@@ -19,7 +70,7 @@ const APP_RELEASES = [
       ['new', 'Settings › Data loading › Saved level data has an Export tags button, shown while “Show raw API responses” is on. It saves a file with every tag id found in the saved level lists, with its name, list and category. Names that are not saved yet are asked for from the levels that have the tag, and those requests appear in the request log.', 'Export tags', 'export-tags'],
       ['new', 'Settings › Songs › Music visualizer draws the sound of a nong or original song that is being listened to along the bottom of the app. It is off by default. The style (bars, rounded bars, mirrored bars, segments, line or filled area), height, bar count, bar spacing, peak caps, colour (accent, accent gradient, rainbow or a custom colour), opacity, glow, sensitivity, smoothing and frame rate can be changed. The frequency range is Auto by default: it listens to the first seconds of a song, finds the pitches the song actually uses, spreads every bar across them and keeps that range for the rest of the song, with each bar covering a part of the sound of its own. A fixed range (full, bass, voice or treble) can be chosen instead. The options are included in backups and sync. It is not drawn while Reduce motion is on.', 'Music visualizer', 'music-visualizer'],
       ['new', 'The status bar chip of a nong that is playing has a seek bar with the time so far and the length of the song. Clicking or dragging the bar skips to that place; the arrow keys skip 5 seconds (Shift: 15), Page Up and Page Down skip 30 seconds, and Home and End go to the ends.', 'Seek bar', 'nong-seek'],
-      ['new', 'On Mac, swiping two fingers to the right on the trackpad goes back and swiping to the left goes forward, the same as the mouse side buttons and Alt + arrow keys. A swipe that starts over a text box or over something that scrolls sideways, or while a window is open, is left alone.', 'Trackpad swipe navigation'],
+      ['new', 'On Mac, swiping two fingers to the right on the trackpad goes back and swiping to the left goes forward, the same as the mouse side buttons and Alt + arrow keys. A swipe that is scrolling something sideways, that starts in a text box, or that happens while a window is open is left alone.', 'Trackpad swipe navigation'],
       ['new', 'The Leaderboard has a dropdown beside the board choice that sorts the players by total points, raw points, extreme count or hardest level. The # column shows the rank for the chosen sorting. It works for both the Classic and the Platformer lists.', 'Leaderboard sorting', 'leaderboard-sort'],
       ['new', 'Clicking a player’s flag on the Leaderboard shows only the players from that country instead of opening the country’s page. A Clear country filter button at the top of the list removes the filter. The filter works for both the Classic and the Platformer lists, stays when the list is switched, and the ranks shown are the ones inside that country. The requests appear in the request log.', 'Country filter', 'leaderboard-country'],
       ['improved', 'Points what-if has Rank by (total points, raw points, extreme count or hardest level) and Country options, and the rank is worked out against the leaderboard sorted that way. Opened from the Leaderboard tab, it starts with the list, sorting and country that the leaderboard is showing. Extra points only count when ranking by total points.', 'What-if ranking', 'leaderboard-whatif'],

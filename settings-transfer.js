@@ -171,6 +171,8 @@ const SECTIONS = [
   { id: 'lists',         label: 'Custom lists',          noun: ['list', 'lists'],             about: 'your own named lists of levels' },
   { id: 'following',     label: 'Followed levels',       noun: ['level', 'levels'],           about: 'the levels you follow, and the update notices they produced' },
   { id: 'personal',      label: 'Personal list',         noun: ['entry', 'entries'],          about: 'your own list of completed levels and runs' },
+  { id: 'notes',         label: 'Personal list notes',   noun: ['note', 'notes'],             about: 'the notes and day counters of the Personal list’s Notes page' },
+  { id: 'rankHistory',   label: 'Rank history',          noun: ['record', 'records'],         about: 'where your completions and personal list stood on the leaderboard each time the app ran (the graph in the Personal list stats)' },
   { id: 'filters',       label: 'Saved filters',         noun: ['filter', 'filters'],         about: 'your saved Demon List filters' },
   { id: 'demonlist',     label: 'Demonlist settings',    noun: ['override', 'overrides'],     about: 'which picture (YouTube or AREDL) each level uses as its backdrop, and which buttons show beside a level’s name' },
   { id: 'notifications', label: 'Cleared notifications', noun: ['notification', 'notifications'], about: 'which notifications you have already cleared' },
@@ -220,7 +222,7 @@ const CLEAN = {
     const num = (v) => (Number.isFinite(v) ? Math.min(100, Math.max(0, v)) : null);
     return {
       id: f.id, name: str(f.name || 'Filter', 60).trim() || 'Filter', mode: modeOf(f.mode), search: str(f.search, 200), status: str(f.status || '__all__', 60),
-      completedOnly: f.completedOnly === true, tags, edelMin: num(f.edelMin), edelMax: num(f.edelMax),
+      completedOnly: f.completedOnly === true, tags, edelMin: num(f.edelMin), edelMax: num(f.edelMax), extra: Pure.cleanExtra(f.extra),
       sort: ['position', 'points', 'name'].includes(f.sort) ? f.sort : 'position', createdAt: isoOr(f.createdAt, new Date().toISOString()),
     };
   },
@@ -236,6 +238,27 @@ const CLEAN = {
     if (e.percent != null && !(Number.isFinite(e.percent) && e.percent >= 0 && e.percent <= 100)) return null;
     return { ...cleanJson(e), id: e.id, mode: modeOf(e.mode), level_id: e.level_id == null ? null : e.level_id };
   },
+  notes: (n) => {
+    if (!isObj(n) || !idOk(n.level_id)) return null;
+    const days = Number.isFinite(n.days) ? Math.min(99999, Math.max(0, Math.round(n.days))) : 0;
+    return {
+      level_id: n.level_id, mode: modeOf(n.mode), name: str(n.name, 200), text: str(n.text, 20000), days,
+      lastAt: isoOr(n.lastAt, null), lastPlusAt: isoOr(n.lastPlusAt, null), createdAt: isoOr(n.createdAt, null), updatedAt: isoOr(n.updatedAt, null),
+      history: (Array.isArray(n.history) ? n.history.slice(-Pure.NOTE_HISTORY_MAX * 2) : [])
+        .map(h => (isObj(h) && typeof h.at === 'string' && !Number.isNaN(Date.parse(h.at)) && (h.d === 1 || h.d === -1)
+          ? { at: new Date(h.at).toISOString(), d: h.d, days: Number.isFinite(h.days) ? Math.min(99999, Math.max(0, Math.round(h.days))) : 0 } : null))
+        .filter(Boolean).slice(-Pure.NOTE_HISTORY_MAX),
+    };
+  },
+  rankHistory: (r) => {
+    if (!isObj(r) || (r.source !== 'account' && r.source !== 'personal') || typeof r.at !== 'string' || Number.isNaN(Date.parse(r.at)) || !isObj(r.ranks)) return null;
+    const rank = (v) => (Number.isFinite(v) && v >= 1 && v <= 10000000 ? Math.round(v) : null);
+    const ranks = {};
+    for (const o of Pure.RANK_SORTINGS) { const x = isObj(r.ranks[o]) ? r.ranks[o] : {}; ranks[o] = { g: rank(x.g), c: rank(x.c) }; }
+    if (!Pure.RANK_SORTINGS.some(o => ranks[o].g != null || ranks[o].c != null)) return null;
+    const c = Number(r.country);
+    return { mode: modeOf(r.mode), source: r.source, at: new Date(r.at).toISOString(), country: Number.isInteger(c) && c > 0 && c < 1000 ? c : null, ranks };
+  },
   demonlist: (o) => (isObj(o) && idOk(o.level_id) && (o.source === 'aredl' || o.source === 'youtube') ? { level_id: o.level_id, mode: modeOf(o.mode), source: o.source } : null),
   notifications: (id) => (typeof id === 'string' && id && id.length <= 200 ? id : (typeof id === 'number' && Number.isFinite(id) ? String(id) : null)),
 };
@@ -247,9 +270,11 @@ const KEY = {
   following: (f) => `${f.mode}:${f.level_id}`,
   followNotifications: (n) => n.id,
   personal: (e) => e.id,
+  notes: (n) => `${n.mode}:${n.level_id}`,
+  rankHistory: (r) => `${r.mode}:${r.source}:${r.at}`,
   notifications: (id) => id,
 };
-const CAPS = { favourites: 5000, lists: 200, filters: 200, demonlist: 5000, following: 2000, followNotifications: 300, personal: 5000, notifications: 2000 };
+const CAPS = { favourites: 5000, lists: 200, filters: 200, demonlist: 5000, following: 2000, followNotifications: 300, personal: 5000, notes: 2000, rankHistory: 4000, notifications: 2000 };
 
 // cleans a whole list: { items, dropped }
 function cleanList(kind, raw) {
@@ -277,11 +302,11 @@ function countSources(src) {
   const n = (kind, list) => cleanList(kind, list).items.length;
   return {
     settings: settingCount, favourites: n('favourites', src.favourites), lists: n('lists', src.customLists), filters: n('filters', src.savedFilters), demonlist: n('demonlist', src.thumbOverrides), following: n('following', src.following),
-    followNotices: n('followNotifications', src.followNotifications), personal: n('personal', src.personal), notifications: n('notifications', src.clearedNotifications),
+    followNotices: n('followNotifications', src.followNotifications), personal: n('personal', src.personal), notes: n('notes', src.notes), rankHistory: n('rankHistory', src.rankHistory), notifications: n('notifications', src.clearedNotifications),
   };
 }
 
-// src: { settings, favourites, following, followNotifications, personal, clearedNotifications }; sections: which parts to include
+// src: { settings, favourites, following, followNotifications, personal, notes, rankHistory, clearedNotifications }; sections: which parts to include
 function buildExport(src, { platform, appVersion, sections = SECTION_IDS }) {
   const want = new Set(sections);
   const doc = { 'aredl-desktop-settings': FORMAT, appVersion, platform, exportedAt: new Date().toISOString(), settings: {}, data: {} };
@@ -303,6 +328,8 @@ function buildExport(src, { platform, appVersion, sections = SECTION_IDS }) {
     doc.data.followNotifications = cleanList('followNotifications', src.followNotifications).items;
   }
   if (want.has('personal')) doc.data.personal = cleanList('personal', src.personal).items;
+  if (want.has('notes')) doc.data.notes = cleanList('notes', src.notes).items;
+  if (want.has('rankHistory')) doc.data.rankHistory = cleanList('rankHistory', src.rankHistory).items;
   if (want.has('notifications')) doc.data.notifications = cleanList('notifications', src.clearedNotifications).items;
   doc.sections = SECTION_IDS.filter(id => want.has(id));
   return doc;
@@ -376,6 +403,10 @@ function planImport(doc, { platform }) {
   if (dml.items.length) sections.demonlist = { available: true, count: dml.items.length, dropped: dml.dropped, items: dml.items };
   const per = cleanList('personal', data.personal);
   if (per.items.length) sections.personal = { available: true, count: per.items.length, dropped: per.dropped, items: per.items };
+  const nts = cleanList('notes', data.notes);
+  if (nts.items.length) sections.notes = { available: true, count: nts.items.length, dropped: nts.dropped, items: nts.items };
+  const rkh = cleanList('rankHistory', data.rankHistory);
+  if (rkh.items.length) sections.rankHistory = { available: true, count: rkh.items.length, dropped: rkh.dropped, items: rkh.items };
   const not = cleanList('notifications', data.notifications);
   if (not.items.length) sections.notifications = { available: true, count: not.items.length, dropped: not.dropped, items: not.items };
 
@@ -409,12 +440,13 @@ function describePlan(plan) {
 // mode 'replace': use the imported list instead
 function combine(kind, localRaw, incoming, mode) {
   const local = cleanList(kind, localRaw).items;
-  if (mode === 'replace') return { list: incoming.slice(0, CAPS[kind]), added: incoming.length, kept: 0 };
+  if (mode === 'replace') return { list: (kind === 'rankHistory' ? incoming.slice().sort((a, b) => a.at.localeCompare(b.at)).slice(-CAPS.rankHistory) : incoming.slice(0, CAPS[kind])), added: incoming.length, kept: 0 };
   const have = new Set(local.map(KEY[kind]));
   const added = incoming.filter(x => !have.has(KEY[kind](x)));
   let list = [...local, ...added];
   if (kind === 'followNotifications') list.sort((a, b) => String(b.at).localeCompare(String(a.at)));  // newest first, like the app keeps them
   if (kind === 'notifications') list = list.slice(-CAPS.notifications);
+  else if (kind === 'rankHistory') list = list.sort((a, b) => a.at.localeCompare(b.at)).slice(-CAPS.rankHistory); // oldest first; the oldest go when there are too many
   else list = list.slice(0, CAPS[kind]);
   return { list, added: added.length, kept: incoming.length - added.length };
 }

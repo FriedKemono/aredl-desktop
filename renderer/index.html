@@ -144,10 +144,45 @@
             <button class="linklike" id="tagFilterClear">Clear all</button>
           </div>
           <div id="tagFilterPills" class="tag-filter-pills"></div>
+          <div class="tag-info-row" id="tagInfoRow" hidden>
+            <span class="dim" id="tagInfoStatus">Some tags have no description yet. Hover a tag to read it.</span>
+            <button class="btn btn-ghost small-btn" id="tagInfoLoad" type="button" data-tip="Asks for a few levels, slowly, to read the descriptions of their tags">Load descriptions</button>
+          </div>
           <div class="edel-filter">
-            <span class="dim" style="margin:0;">EDEL enjoyment</span>
+            <span class="dim extra-label" style="margin:0;">EDEL enjoyment</span>
             <label>from <input type="number" id="edelMin" min="0" max="100" step="1" placeholder="0"></label>
             <label>to <input type="number" id="edelMax" min="0" max="100" step="1" placeholder="100"></label>
+          </div>
+          <div class="extra-filters" id="extraFilters">
+            <div class="edel-filter">
+              <span class="dim extra-label" style="margin:0;">Position</span>
+              <label>from <input type="number" id="xPosMin" min="1" step="1" placeholder="1"></label>
+              <label>to <input type="number" id="xPosMax" min="1" step="1" placeholder="any"></label>
+            </div>
+            <div class="edel-filter">
+              <span class="dim extra-label" style="margin:0;">List points</span>
+              <label>from <input type="number" id="xPointsMin" min="0" step="0.1" placeholder="0"></label>
+              <label>to <input type="number" id="xPointsMax" min="0" step="0.1" placeholder="any"></label>
+            </div>
+            <div class="edel-filter">
+              <span class="dim extra-label" style="margin:0;">GDDL tier</span>
+              <label>from <input type="number" id="xGddlMin" min="0" max="100" step="0.1" placeholder="1"></label>
+              <label>to <input type="number" id="xGddlMax" min="0" max="100" step="0.1" placeholder="35"></label>
+            </div>
+            <div class="edel-filter">
+              <span class="dim extra-label" style="margin:0;">EDEL rating</span>
+              <select id="xEdel" aria-label="EDEL rating"><option value="any">Any</option><option value="rated">Rated</option><option value="unrated">Not rated</option><option value="pending">Pending</option></select>
+              <span class="dim extra-label" style="margin:0;">Two-player</span>
+              <select id="xTwoPlayer" aria-label="Two-player"><option value="any">Any</option><option value="yes">Yes</option><option value="no">No</option></select>
+              <span class="dim extra-label" style="margin:0;">Raw footage required</span>
+              <select id="xRaw" aria-label="Raw footage required"><option value="any">Any</option><option value="yes">Yes</option><option value="no">No</option></select>
+            </div>
+            <div class="edel-filter">
+              <span class="dim extra-label" style="margin:0;">Favourited</span>
+              <select id="xFav" aria-label="Favourited"><option value="any">Any</option><option value="yes">Yes</option><option value="no">No</option></select>
+              <span class="dim extra-label" style="margin:0;">Followed</span>
+              <select id="xFollow" aria-label="Followed"><option value="any">Any</option><option value="yes">Yes</option><option value="no">No</option></select>
+            </div>
           </div>
         </div>
         </div></div>
@@ -218,6 +253,10 @@
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M4 13V5a2 2 0 0 1 2-2h7"/></svg>
               <span>Copy as CSV</span>
             </button>
+            <button class="refresh-btn" id="plNotesBtn" data-tip="Notes and a day counter for chosen levels">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h7.5L16 7v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M12 3.5V7h4M7 11h6M7 14h4"/></svg>
+              <span>Notes</span>
+            </button>
             <button class="refresh-btn" id="plStatsBtn" title="Charts and a yearly recap of your list">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 16V9M9 16V4M14 16v-5M3 16.5h14"/></svg>
               <span>Stats</span>
@@ -232,6 +271,7 @@
         <p class="dim" style="margin:0;">Your own hardest-levels list: attempts, physics, version, clears, date and video for each level you've beaten, plus your runs (like 53-79 or 20-100). Use the pencil on a row to edit it.</p>
       </div>
       <div id="plStats" class="fx-stats" hidden></div>
+      <div id="plNotes" class="fx-stats pl-notes" hidden></div>
       <div class="pl-scroll"><div class="pl-table" id="plTable"></div></div>
       <div id="plProgressWrap" hidden>
         <div class="pl-section-bar">
@@ -390,6 +430,7 @@
         <div class="tab-title-row">
           <h2>Notifications</h2>
           <div class="title-actions">
+          <button class="refresh-btn" id="notifHookBtn" type="button"><span>Discord messages</span></button>
           <button class="refresh-btn" id="notifClearAllBtn" title="Hide every notification currently shown" hidden>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4.5M11.5 9v4.5"/></svg>
             <span>Clear all</span>
@@ -1197,6 +1238,13 @@
         <code>tag:wave</code><span>Levels with a tag containing the text. Use quotes for spaces: <code>tag:"high cps"</code></span>
         <code>pos:50</code><span>Exact placement. Also <code>pos:1-75</code>, <code>pos:&gt;150</code>, <code>pos:&lt;=20</code></span>
         <code>status:extended</code><span><code>main</code>, <code>extended</code>, <code>legacy</code>, <code>pending</code> or <code>removed</code>.</span>
+        <code>points:&gt;=300</code><span>List points, as the list shows them. Same forms as <code>pos:</code>: <code>points:100-200</code>, <code>points:&lt;50</code></span>
+        <code>edel:&gt;=80</code><span>EDEL enjoyment (<code>edel:60-90</code>, <code>edel:&lt;40</code>). Also <code>edel:none</code> (no rating) and <code>edel:pending</code>.</span>
+        <code>gddl:20-25</code><span>GDDL tier, same forms as <code>pos:</code>. Levels without a tier don't match.</span>
+        <code>nlw:insane</code><span>Levels whose NLW tier contains the text.</span>
+        <code>2p:yes</code><span>Two-player levels (<code>2p:no</code> for the others). <code>raw:yes</code> / <code>raw:no</code>: whether raw footage is required.</span>
+        <code>fav:yes</code><span>Favourited levels (<code>fav:no</code> for the rest). <code>followed:yes</code> / <code>followed:no</code> works the same for followed levels.</span>
+        <code>desc:wave</code><span>Text in the level's description only (plain text also checks the name and tags).</span>
       </div>
       <h4>Putting them together</h4>
       <div class="help-grid">
@@ -1204,7 +1252,7 @@
         <code>tag:wave status:main || "fog"</code><span>Each part around <b>||</b> is checked on its own, then combined with "or".</span>
         <code>sonic tag:2p</code><span>Filters and plain text together: both have to match.</span>
       </div>
-      <p class="dim" style="margin-bottom:0;">The tag button and the status / sort menus narrow the results further, on top of whatever you type.</p>
+      <p class="dim" style="margin-bottom:0;">The tag button (tags, EDEL, position, points, GDDL tier, two-player, raw footage, favourited, followed) and the status / sort menus narrow the results further, on top of whatever you type.</p>
     </div>
   </div>
 </div>
@@ -1276,8 +1324,11 @@
   <script src="features.js"></script>
   <script src="packs.js"></script>
   <script src="extras.js"></script>
+  <script src="webhook.js"></script>
+  <script src="discord.js"></script>
   <script src="card.js"></script>
   <script src="compare.js"></script>
+  <script src="notes.js"></script>
   <script src="queue.js"></script>
 <script src="preview.js"></script>
 <script src="hover-sound.js"></script>

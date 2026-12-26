@@ -11,6 +11,7 @@
 | custom backdrop | `custom-bg.<ext>` (served at `/_bg/current`, up to 500 MB) |
 | nong list (Song File Hub) | `nong-index.json` + `nong-index-meta.json` (ETag); never exported or synced |
 | the one backup before the latest change to game / Jukebox files | `gd-backup/` (`f0`, `f1`… and `info.json`); never exported or synced |
+| personal list notes, rank history | `personal-notes.json`, `rank-history.json` (stores; export / sync sections `notes` and `rankHistory`) |
 | saved level data | `level-data-<kind>.json` (kinds: `detail`, `creators`, `history`, `packs`, `copies`, `records`, `gd`); never exported or synced |
 | sync state | `sync-state.json`; backups of anything a sync replaced: `sync-backups/` (latest 40) |
 
@@ -49,6 +50,15 @@ Base `https://api.aredl.net/v2/api/`, prefix `aredl` (Classic) or `arepl` (Platf
 - `levels/{id}/records?page=N&per_page=100`: a level's records, 100 per request. The Records list loads up to 50 requests (5,000 records) on its own and shows 50 per page; a button loads the next 50 requests.
 - `levels/{id}/packs`: `[{ id, name, tier: { id, name, color } }]`.
 - Mutual victors (`records/mutual-victors`) is staff-only; not used.
+
+## API quirks and missing data
+
+- **Points are 10 times the real value.** The API’s `points` (levels, pack levels, submissions, leaderboard `total_points` and `pack_points`) is ten times what the AREDL site shows. Everything shown goes through `formatPoints()` in `app.js`, which divides by 10. Sums are added on the raw values and formatted once; never display a raw points value.
+- **Country codes.** The API’s `country` is not always a plain two-letter code (records, for example). Flags and filters go through the conversion helpers (`toNumericCountry`, `ISO_NUMERIC_TO_ALPHA2`) so a numeric, two-letter or three-letter code all work; the leaderboard filter sends ISO 3166-1 numeric.
+- **Endpoints that are not used.** `/users/@me` does not exist and is not called; the account feed is `users/@me/notifications`. An endpoint is added to `ENDPOINTS` in `main.js` only after the owner confirms it; unconfirmed ones are not guessed.
+- **A field can be missing or null at any time.** A value that is `undefined`, `null` or `NaN` never reaches the screen as text (“74 levels — undefined”). Use a fallback (a dash or leave the part out), check a field before formatting it, and read every field through one mapping so a wrong guess is fixed in one place.
+- **Every view that loads API data has a raw-response box** (`rawDetails`, `03-patterns.md`) so a field mapping can be checked against the real response.
+- **Error and empty states.** A failed load says what happened and what can be done (`05-writing.md`) and keeps whatever was already shown; an empty list says what it would hold. Both look and read like the existing ones.
 
 ## Saved level data
 
@@ -101,3 +111,11 @@ Opening a level (`selectLevel` → `commit`) shows what is saved as before, then
 ## Tags
 
 AREDL sends a level’s tags as ids in the lists (and whole tags `{ id, list_id, name, description, category }` in a level detail). `Pure.TAG_ROWS` (`renderer/pure.js`) is the table of every id with its name, list and category (made with Settings › Saved level data › Export tags…, 14-12-2026). In `main.js`, every `api:` channel passes its answer through `Pure.normalizeTags`, so the pages only ever see tag **names** (`level.tags` is a list of strings, in the order of `Pure.TAG_ORDER`); what is saved on disk (`levels-cache*.json`, the level store) keeps what the API sent. An id that is not in the table is left out until an answer carries the whole tag (the table then learns it for the session). When AREDL adds a tag, export again and add its row; add the name to `TAG_ORDER` (and `ALL_TAGS` in `app.js` for Classic) to place it. The Export tags button is shown only while Show raw API responses is on (`.debug-info`).
+
+### Tag descriptions (hover text)
+
+A description only arrives with a **whole** tag (a level detail), never with an id. `Pure.tagNames` learns it by name (`TAG_INFO`, read with `Pure.tagInfoOf(name)`; `tagInfoVersion()` goes up when something new was learned). In `main.js` the `api:` wrapper calls `tagInfoChanged()`, which saves what was learned to `tag-info.json` and sends `tags:updated` to the page; `tags:info` returns the saved list (and, once per run, reads the whole tags in the saved level details). The page loads it with `refreshTagInfo()` (`app.js`) and every tag chip carries `title="${description}"` (`tagTitleAttr(name)`, which the tooltip system turns into `data-tip`) or gets it from `applyTagTips()`. New tag chips anywhere must use `tagTitleAttr`. No request is made just for descriptions; the only one is the **Load descriptions** button in the tag panel (`tags:loadDescriptions`: up to 60 level details, 150 ms apart, through `LEVEL_LOADERS.detail`, so each shows in the request log).
+
+### List filters under the tag button
+
+`state.extra` (`Pure.cleanExtra`, `Pure.extraCount`, `Pure.levelExtraOk(level, extra, { isFav, isFollow })`) holds the position, list points (the displayed points, i.e. the API’s ÷ 10), GDDL tier, EDEL rating (`any` / `rated` / `unrated` / `pending`), two-player, raw footage, favourited and followed filters. They are applied in `applyFilters()` together with the tags, the EDEL range, the search box and the status menu, counted by `updateTagFilterCount()`, reset by Clear all and when the list changes, kept in a saved filter as `extra` (cleaned in `CLEAN.filters`) and applied by **Pick a level** through the saved filter. The search box has matching keys (`points:`, `edel:`, `gddl:`, `nlw:`, `2p:`, `raw:`, `fav:`, `followed:`, `desc:`) in `levelFilterOk`; `Pure.matchRange` reads the `5`, `1-75`, `>150`, `<=20` forms. A new filter is added in all of these places and in the search guide in `index.html`.

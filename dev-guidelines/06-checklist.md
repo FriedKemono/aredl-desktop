@@ -16,10 +16,16 @@
 - [ ] `version` bumped in `package.json` and a changelog entry added (items have titles, date DD-MM-YYYY) when pushing.
 - [ ] `node --check` on every changed `.js` file.
 - [ ] New run-time file listed in `package.json → build.files` (outside `renderer/**`).
-- [ ] Package named `aredl-desktop-VERSION.zip`.
-- [ ] Run `npm test` (the `tests/` folder: pure functions in `renderer/pure.js`, the sync spec, the 429 learning). New logic that does not need the page or Electron goes in `renderer/pure.js` with a test.
+- [ ] Package named `aredl-desktop-VERSION.zip` (version with dots, no suffix) and it extracts to one folder named `aredl-desktop`.
+- [ ] The reply ends with `npm install` and `npm run dist`; `npm run ship` is added only when pushing.
+- [ ] Every rule in `00-standing-rules.md` was checked.
+- [ ] Delivery is checked by syntax only (`node --check`); the tests are not run as part of a delivery. New logic that does not need the page or Electron goes in `renderer/pure.js` with a test (`npm test` stays available to run locally).
 - [ ] Things measured on one computer (found rate limits, peaks) stay out of the sync spec; every other new setting goes in it.
 - [ ] New content is modelled on the nearest existing feature and reuses its helpers, classes, wording and behaviour (`07-follow-existing.md`).
 - [ ] No native dropdown list or system tooltip appears in the new view; every `<select>` is the custom dropdown, and level names are `a[data-jump]` links.
 - [ ] A new chart is the type that suits its data, has axes and guide lines (columns) and a click-to-open detail, and its numbers copy on click.
 - [ ] Every existing setting that covers the new or changed content is obeyed (`07-follow-existing.md`, “Existing settings decide…”).
+- [ ] Links open in the default browser; a new window denies new windows and navigation and keeps `contextIsolation` / `sandbox` (`09-security-and-links.md`).
+- [ ] Nothing in the new code slows scrolling or start-up: no new blur outside the glass rules, long lists virtualised (`10-performance.md`).
+- [ ] Saved data from older versions still loads; no saved key was renamed or removed without a migration (`11-compatibility-and-release.md`).
+- [ ] Points are shown through `formatPoints`; no `undefined` / `null` / `NaN` can reach the screen (`04-data.md`, “API quirks and missing data”).

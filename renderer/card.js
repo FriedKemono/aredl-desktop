@@ -584,7 +584,28 @@
   // def: { kind, title, setting, picLevel: {level, mode}|null, colourLabel, groups: [{ title, controls: [...] }], load(o) -> data, draw(canvas, data, o, pic, pal, safe), filename, reopen() }
   // a control is { type: 'toggle', key, label }, { type: 'choice', key, labels, label, disabled?: bool, note?: string } or { type: 'slider', key, label, min, max, suffix }
   const PICTURE_SOURCES = { level: 'The level’s own picture', youtube: 'YouTube thumbnail' };
+  let capture = null; // set while the Discord bot asks for a card: the opener hands over its definition instead of opening
+  fx.botCard = async function (open) {
+    let def = null;
+    capture = (d) => { def = d; };
+    try { await open(); } finally { capture = null; }
+    if (!def) return null;
+    const o = Pure.cleanCardOptions(appSettings[def.setting], def.kind); // the same saved options as the card window
+    await loadFonts();
+    const data = await def.load(o), pl = (typeof def.picLevel === 'function' ? def.picLevel() : def.picLevel) || null;
+    const pic = (o.picture || o.colour === 'level') && pl ? await levelPicture(pl.level, pl.mode, o.pictureSource) : null;
+    let accent = null;
+    if (o.colour === 'level') accent = pic ? (await thumbnailColours(pic.key))?.accent : null;
+    else if (o.colour === 'difficulty') accent = data?.difficulty?.color;
+    else if (o.colour === 'custom') accent = o.customColour;
+    else accent = Pure.CARD_PRESETS[o.colour];
+    const canvas = el('canvas'), pal = palette(accent);
+    def.draw(canvas, data, o, o.picture ? pic : null, pal, false);
+    try { return { png: await toBytes(canvas), colour: pal.accent }; }
+    catch { def.draw(canvas, data, { ...o, picture: false }, null, pal, true); return { png: await toBytes(canvas), colour: pal.accent }; }
+  };
   function openCardWindow(def) {
+    if (capture) { capture(def); return; }
     let o = Pure.cleanCardOptions(appSettings[def.setting], def.kind);
     const m = fx.openModal({ title: def.title, wide: true });
     const frame = el('div', 'card-preview');

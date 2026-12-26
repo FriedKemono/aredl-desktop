@@ -117,3 +117,33 @@ test('the music visualizer options are checked and kept inside their ranges', ()
   assert.equal(SPEC.vizFps.check(30), 30);
   assert.equal(SPEC.vizFps.check(45), undefined);
 });
+
+test('notes and rank history are cleaned, exported, imported and combined like the other lists', () => {
+  const t = require('../settings-transfer.js');
+  const notes = [
+    { level_id: 77, mode: 'classic', name: 'A', text: 'hello', days: 4.6, lastAt: '2026-12-15T10:00:00.000Z', lastPlusAt: 'nope' },
+    { level_id: 77, mode: 'classic', name: 'dup', text: 'x', days: 1 },                       // the same level and list again: dropped
+    { level_id: 77, mode: 'platformer', name: 'B', text: 5, days: -3 },                         // another list is another note
+    { name: 'no level' },
+  ];
+  const clean = t.cleanList('notes', notes);
+  assert.equal(clean.items.length, 2);
+  assert.equal(clean.items[0].days, 5);
+  assert.equal(clean.items[0].lastPlusAt, null);
+  assert.equal(clean.items[1].days, 0);
+  assert.equal(clean.items[1].text, '5');
+  const withHist = t.cleanList('notes', [{ level_id: 5, mode: 'classic', days: 2, history: [{ at: '2026-12-15T10:00:00Z', d: 1, days: 1 }, { at: 'nope', d: 1, days: 2 }, { at: '2026-12-16T10:00:00Z', d: 2, days: 3 }, { at: '2026-12-17T10:00:00Z', d: -1, days: 0.4 }] }]).items[0];
+  assert.deepEqual(withHist.history, [{ at: '2026-12-15T10:00:00.000Z', d: 1, days: 1 }, { at: '2026-12-17T10:00:00.000Z', d: -1, days: 0 }]); // a bad date and a bad sign are dropped
+  assert.deepEqual(clean.items[0].history, []);                                                                                                       // an older note has no history yet
+  const ranks = (g) => ({ TotalPoints: { g, c: null }, RawPoints: { g: null, c: null }, ExtremeCount: { g: null, c: null }, Hardest: { g: null, c: null } });
+  const hist = [{ mode: 'classic', source: 'account', at: '2026-02-01T00:00:00Z', ranks: ranks(5) }, { mode: 'classic', source: 'personal', at: '2026-01-01T00:00:00Z', ranks: ranks(9), country: 36 }, { mode: 'classic', source: 'account', at: 'bad', ranks: ranks(1) }, { mode: 'classic', source: 'account', at: '2026-03-01T00:00:00Z', ranks: ranks(0) }, { mode: 'classic', at: '2026-04-01T00:00:00Z', ranks: ranks(3) }];
+  assert.equal(t.cleanList('rankHistory', hist).items.length, 2); // a bad date, a record with no usable rank and one with no source are dropped
+  const doc = t.buildExport({ settings: {}, notes, rankHistory: hist }, { platform: 'win32', appVersion: '1.3.7', sections: ['notes', 'rankHistory'] });
+  assert.equal(doc.data.notes.length, 2);
+  const plan = t.planImport(t.parseTransfer(t.toJson(doc)), { platform: 'darwin' });
+  assert.equal(plan.sections.notes.count, 2);
+  assert.equal(plan.sections.rankHistory.count, 2);
+  assert.ok(t.SECTION_IDS.includes('notes') && t.SECTION_IDS.includes('rankHistory'));
+  const merged = t.combine('rankHistory', t.cleanList('rankHistory', [hist[0]]).items, plan.sections.rankHistory.items, 'merge').list;
+  assert.deepEqual(merged.map(r => r.ranks.TotalPoints.g), [9, 5]); // oldest first, nothing twice
+});

@@ -71,7 +71,7 @@ const Pure = require('./renderer/pure.js'); // small pure functions shared with 
 // Every answer an api: channel sends to a page has its tags as names (AREDL sends ids). What is saved on disk keeps the ids.
 {
   const handle = ipcMain.handle.bind(ipcMain);
-  ipcMain.handle = (channel, fn) => handle(channel, typeof channel === 'string' && channel.startsWith('api:') ? async (...args) => Pure.normalizeTags(await fn(...args)) : fn);
+  ipcMain.handle = (channel, fn) => handle(channel, typeof channel === 'string' && channel.startsWith('api:') ? async (...args) => { const out = Pure.normalizeTags(await fn(...args)); tagInfoChanged(); return out; } : fn);
 }
 const ENDPOINTS = {
   levels: (mode) => `${API_BASE}/${apiPrefix(mode)}/levels/?exclude_pending=false&exclude_removed=false`,
@@ -331,6 +331,7 @@ async function pollNotifications() {
     }
 
     if (fresh.length) sendToMain('notifications:new', fresh);
+    if (hookWants('account')) for (const item of fresh.slice(0, 10)) sendWebhook('account', Pure.webhookVars('account', null, 'classic', String(textFor(item))));
   } catch (err) {
     console.error('Notification poll failed:', err.message);
   }
@@ -606,7 +607,7 @@ function createTray() {
 // ---------------------------------------------------------------------------
 // Small JSON lists kept in the app's data folder (followed levels and the
 // update notifications they produce). Only these names are allowed.
-const STORE_NAMES = new Set(['following', 'follow-notifications', 'personal-list', 'custom-lists', 'saved-filters', 'thumb-overrides']);
+const STORE_NAMES = new Set(['following', 'follow-notifications', 'personal-list', 'custom-lists', 'saved-filters', 'thumb-overrides', 'personal-notes', 'rank-history']);
 const storePath = (name) => path.join(userDataDir(), `${name}.json`);
 ipcMain.handle('store:get', async (_e, name) => {
   if (!STORE_NAMES.has(name)) return [];
@@ -863,10 +864,12 @@ const TRANSFER_FILES = {
   following: () => storePath('following'),
   followNotifications: () => storePath('follow-notifications'),
   personal: () => storePath('personal-list'),
+  notes: () => storePath('personal-notes'),
+  rankHistory: () => storePath('rank-history'),
   notifications: clearedNotifsPath,
 };
 const FILES_OF = { // which files each part of an import touches
-  settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist'], following: ['following', 'followNotifications'], personal: ['personal'], notifications: ['notifications'],
+  settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist'], following: ['following', 'followNotifications'], personal: ['personal'], notes: ['notes'], rankHistory: ['rankHistory'], notifications: ['notifications'],
 };
 // a custom backdrop small enough to ride along inside the Google Drive save file (see settings-transfer.js)
 function backdropForSync() {
@@ -894,6 +897,8 @@ function gatherTransferSources() {
     following: readList(TRANSFER_FILES.following()),
     followNotifications: readList(TRANSFER_FILES.followNotifications()),
     personal: readList(TRANSFER_FILES.personal()),
+    notes: readList(TRANSFER_FILES.notes()),
+    rankHistory: readList(TRANSFER_FILES.rankHistory()),
     clearedNotifications: readList(TRANSFER_FILES.notifications()),
   };
 }
@@ -1136,7 +1141,7 @@ function syncFileName() {
   return key ? `AREDL-Desktop-${require('crypto').createHash('sha256').update(String(key)).digest('hex').slice(0, 16)}.json` : null;
 }
 const drive = createDrive({ userDataDir, safeStorage, openExternal: (u) => shell.openExternal(u), request: (url, options, what) => miscFetch(url, options, what), fileName: syncFileName, log: console });
-const SYNC_FILES_OF = { settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist', 'settings'], personal: ['personal'], notifications: ['notifications'], following: ['following', 'followNotifications'] };
+const SYNC_FILES_OF = { settings: ['settings'], favourites: ['favourites'], lists: ['lists'], filters: ['filters'], demonlist: ['demonlist', 'settings'], personal: ['personal'], notes: ['notes'], rankHistory: ['rankHistory'], notifications: ['notifications'], following: ['following', 'followNotifications'] };
 const writeJson = (file, data) => fs.writeFileSync(file, JSON.stringify(data));
 const syncer = createSync({
   userDataDir,
@@ -1326,13 +1331,263 @@ ipcMain.handle('notify:show', (e, p) => {
   queueNotification({ title: p.title, body: p.body, tab: p.tab === 'notifications' ? 'notifications' : null, levelId, mode: p.mode === 'platformer' ? 'platformer' : 'classic' }, { force: !!p.force });
   return true;
 });
+// Discord webhook (Notifications tab). The address is a secret: kept encrypted on this computer, never exported, synced or logged.
+const hookFile = () => path.join(userDataDir(), 'webhook.bin');
+const HOOK_URL = /^https:\/\/(?:(?:ptb|canary)\.)?discord(?:app)?\.com\/api\/(?:v\d+\/)?webhooks\/\d+\/[\w-]+$/;
+const loadHookUrl = () => { try { return safeStorage.decryptString(fs.readFileSync(hookFile())); } catch { return ''; } };
+const botFile = () => path.join(userDataDir(), 'webhook-bot.bin');
+const BOT_TOKEN = /^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/;
+const loadBotToken = () => { try { return safeStorage.decryptString(fs.readFileSync(botFile())); } catch { return ''; } };
+const hookConfig = () => Pure.cleanWebhook(loadSettings().discordWebhook);
+const hookWants = (type) => { const c = hookConfig(); return c.on && c.types[type].on && (c.method === 'dm' ? !!(c.userId && loadBotToken()) : !!loadHookUrl()); };
+let hookChain = Promise.resolve();
+// One logged request to Discord, tried again once after a 429. The logged address never holds a token or an ID.
+async function discordPost(url, body, what, headers = {}, method = 'POST') {
+  const logged = { kind: 'misc', what, url: 'https://discord.com/api/' };
+  for (let attempt = 0; ; attempt++) {
+    const timestamp = Date.now();
+    try {
+      const upload = body instanceof FormData; // (a file: fetch sets the multipart type itself)
+      const res = await fetch(url, { method, headers: upload ? headers : { 'Content-Type': 'application/json', ...headers }, body: upload ? body : JSON.stringify(body), signal: AbortSignal.timeout(upload ? 180000 : 20000) });
+      const reply = await res.json().catch(() => null);
+      logRequest({ ...logged, status: res.status, ok: res.ok, timestamp, error: res.ok ? undefined : `HTTP ${res.status}`, ...rateInfo(res) });
+      if (res.status === 429 && attempt === 0) { await new Promise(r => setTimeout(r, Math.min(10, Number(reply && reply.retry_after) || 2) * 1000)); continue; }
+      return { ok: res.ok, status: res.status, reply };
+    } catch {
+      logRequest({ ...logged, status: null, ok: false, timestamp, error: 'No connection' });
+      return { ok: false, status: null, reply: null };
+    }
+  }
+}
+function discordError(r) {
+  if (r.status == null) return 'Discord couldn’t be reached.';
+  if (r.status === 401) return 'Discord rejected the bot token or webhook address.';
+  if (r.reply && r.reply.code === 50007) return 'The bot can’t message this user. They need to share a server with the bot and allow direct messages there.';
+  return `Discord answered ${r.status}${r.reply && r.reply.message ? `: ${r.reply.message}` : ''}`;
+}
+async function postWebhook(type, vars) {
+  const cfg = hookConfig(), label = Pure.HOOK_TYPES[type];
+  if (cfg.types[type].picture !== 'none' && /^\d+$/.test(vars.level_id)) vars = { ...vars, image: await levelPicture(vars.mode.toLowerCase(), { level_id: vars.level_id }).catch(() => '') };
+  const message = Pure.buildWebhook(cfg, type, vars), box = message.components.at(-1);
+  if (cfg.types[type].autoColor && vars.image) box.accent_color = (await pictureColour(vars.image)) ?? box.accent_color;
+  let r;
+  if (cfg.method === 'dm') {
+    const token = loadBotToken();
+    if (!token || !cfg.userId) return { ok: false, error: 'A bot token and a user ID are both needed.' };
+    const api = 'https://discord.com/api/v10', headers = { Authorization: `Bot ${token}`, 'User-Agent': `DiscordBot (https://aredl.net, ${app.getVersion()})` };
+    const channel = await discordPost(`${api}/users/@me/channels`, { recipient_id: cfg.userId }, 'Opened the Discord direct message', headers);
+    if (!channel.ok || !/^\d+$/.test(channel.reply && channel.reply.id)) return { ok: false, error: discordError(channel) };
+    const { username, avatar_url, ...dm } = message; // a bot sends under its own name and picture
+    r = await discordPost(`${api}/channels/${channel.reply.id}/messages`, dm, `Sent a Discord direct message (${label})`, headers);
+  } else {
+    const url = loadHookUrl();
+    if (!url) return { ok: false, error: 'No webhook address is saved.' };
+    r = await discordPost(`${url}?with_components=true`, message, `Sent a Discord webhook message (${label})`);
+  }
+  return r.ok ? { ok: true } : { ok: false, error: discordError(r) };
+}
+// One message at a time, so a batch doesn't run into Discord's rate limit.
+function sendWebhook(type, vars) {
+  const sent = hookChain.then(() => postWebhook(type, vars));
+  hookChain = sent.then(() => new Promise(r => setTimeout(r, 500)), () => {});
+  return sent;
+}
+const hookLevel = (v) => { const o = v && typeof v === 'object' ? v : {}; const out = {}; for (const k of ['name', 'position', 'level_id', 'points', 'gddl_tier', 'nlw_tier', 'edel_enjoyment']) if (typeof o[k] === 'number' || typeof o[k] === 'string') out[k] = typeof o[k] === 'string' ? o[k].slice(0, 100) : o[k]; return out; };
+ipcMain.handle('webhook:hasUrl', (e) => fromApp(e) && !!loadHookUrl());
+ipcMain.handle('webhook:setUrl', (e, url) => {
+  if (!fromApp(e) || typeof url !== 'string') return { ok: false, error: 'Not allowed.' };
+  if (!url.trim()) { fs.rmSync(hookFile(), { force: true }); return { ok: true }; }
+  if (!HOOK_URL.test(url.trim())) return { ok: false, error: 'That isn’t a Discord webhook address.' };
+  if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'This computer can’t encrypt the address, so it wasn’t saved.' };
+  fs.writeFileSync(hookFile(), safeStorage.encryptString(url.trim()));
+  return { ok: true };
+});
+ipcMain.handle('webhook:hasToken', (e) => fromApp(e) && !!loadBotToken());
+ipcMain.handle('webhook:setToken', (e, token) => {
+  if (!fromApp(e) || typeof token !== 'string') return { ok: false, error: 'Not allowed.' };
+  if (!token.trim()) { fs.rmSync(botFile(), { force: true }); refreshBot(); botHost().release().catch(() => {}); return { ok: true }; }
+  if (!BOT_TOKEN.test(token.trim())) return { ok: false, error: 'That isn’t a Discord bot token.' };
+  if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'This computer can’t encrypt the token, so it wasn’t saved.' };
+  fs.writeFileSync(botFile(), safeStorage.encryptString(token.trim()));
+  refreshBot();
+  return { ok: true };
+});
+ipcMain.handle('webhook:picture', async (e, p) => {
+  if (!fromApp(e) || !p || !/^\d+$/.test(String(p.level_id))) return {};
+  const url = await levelPicture(p.mode === 'platformer' ? 'platformer' : 'classic', { level_id: p.level_id }).catch(() => '');
+  return { url, colour: url ? await pictureColour(url) : null };
+});
+ipcMain.handle('webhook:test', (e, p) => (fromApp(e) && p && Object.hasOwn(Pure.HOOK_TYPES, p.type) ? sendWebhook(p.type, Pure.webhookVars(p.type, hookLevel(p.level), p.mode, String(p.change || '').slice(0, 500))) : { ok: false }));
+ipcMain.handle('webhook:follow', (e, items) => {
+  if (!fromApp(e) || !Array.isArray(items) || !hookWants('follow')) return;
+  for (const i of items.slice(0, 10)) if (i) sendWebhook('follow', Pure.webhookVars('follow', hookLevel(i.level), i.mode, String(i.change || '').slice(0, 500)));
+});
+
+// Slash commands, answered for the saved user ID only.
+let bot = null, botKey = '', botState = 'off';
+// The commands themselves are in discord-commands.js. Following is done by the window, which owns that list.
+const botWaiting = new Map();
+let botSeq = 0;
+function botAsk(channel, data, wait) {
+  if (!mainWindow || mainWindow.isDestroyed()) return Promise.resolve({});
+  return new Promise((resolve) => {
+    const id = ++botSeq;
+    botWaiting.set(id, resolve);
+    setTimeout(() => { botWaiting.delete(id); resolve({}); }, wait);
+    mainWindow.webContents.send(channel, { id, ...data });
+  });
+}
+const botFollow = (levelId, mode, follow) => botAsk('bot:follow', { levelId, mode, follow }, 30000).then(r => r.ok === true);
+ipcMain.on('bot:followed', (e, p) => { const done = fromApp(e) && p && botWaiting.get(p.id); if (done) { botWaiting.delete(p.id); done(p); } });
+// A level's picture as chosen with /settings; 'app' follows the app's setting and per-level choices
+const levelPicture = async (mode, level) => { // the level's picture as set with /settings; 'app' follows the app's setting and per-level choices
+    const id = String(level.level_id);
+    if (!/^\d+$/.test(id)) return '';
+    let source = loadSettings().discordImage || 'app';
+    if (source === 'app') source = readList(storePath('thumb-overrides')).find(o => String(o.level_id) === id)?.source || (loadSettings().bgSource === 'aredl' ? 'aredl' : 'youtube');
+    const aredl = `https://raw.githubusercontent.com/All-Rated-Extreme-Demon-List/Thumbnails/main/levels/full/${id}.webp`;
+    const exists = (url) => miscFetch(url, { method: 'HEAD', signal: AbortSignal.timeout(5000) }, 'Checked a level picture (Discord)').then(r => r.ok, () => false);
+    if (source !== 'youtube' && await exists(aredl)) return aredl; // (a level without an AREDL picture gets the video's)
+    const detail = await LEVEL_LOADERS.detail(mode, id).catch(() => null);
+    const video = (detail?.verifications || []).map(v => /(?:youtu\.be\/|[?&]v=|shorts\/|live\/)([\w-]{11})/.exec(v?.video_url || '')?.[1]).find(Boolean);
+    if (!video) return aredl;
+    const big = `https://img.youtube.com/vi/${video}/maxresdefault.jpg`;
+    return (await exists(big)) ? big : `https://img.youtube.com/vi/${video}/mqdefault.jpg`;
+  };
+const pictureColour = (url) => botAsk('bot:colour', { url }, 8000).then(r => (/^#[0-9a-f]{6}$/i.test(r.colour) ? parseInt(r.colour.slice(1), 16) : null));
+let commands = null;
+async function botSong(songId) {
+  const res = await miscFetch('https://www.boomlings.com/database/getGJSongInfo.php', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' }, body: `songID=${Number(songId)}&secret=Wmfd2893gb7`, signal: AbortSignal.timeout(8000) }, `Looked up song ${Number(songId)} on the game server (Discord)`);
+  const text = res.ok ? (await res.text()).trim() : '', parts = text.split('~|~'), map = {};
+  for (let i = 0; i + 1 < parts.length; i += 2) map[parts[i]] = parts[i + 1];
+  return map['2'] ? { name: map['2'], artist: map['4'] || '', size: map['5'] || '', link: Pure.gdSongLink(text), raw: text } : null;
+}
+const botCommands = () => commands || (commands = require('./discord-commands').create({
+  Pure, post: discordPost, ownerId: () => hookConfig().userId, signedIn: () => !!loadApiKey(), follow: botFollow,
+  following: () => readList(storePath('following')), notices: () => readList(storePath('follow-notifications')),
+  submissions: (mode) => apiFetch(ENDPOINTS.submissions(mode), { requireAuth: true }),
+  levels: async (mode) => {
+    try { const c = JSON.parse(await fs.promises.readFile(levelsCacheFile(mode), 'utf8')); if (Array.isArray(c.levels)) return c.levels; } catch { /* not saved yet */ }
+    try { const d = await apiFetch(ENDPOINTS.levels(mode)); return Array.isArray(d) ? d : []; } catch { return []; }
+  },
+  personal: () => readList(storePath('personal-list')),
+  imageSetting: () => loadSettings().discordImage || 'app',
+  setImage: (v) => saveSettings({ discordImage: v }),
+  image: levelPicture,
+  songInfo: (songId) => botSong(songId).catch(() => null),
+  // The original song, tried from three places: the game server's link, the song's Newgrounds page, then the copy in Geometry Dash's folder.
+  original: async (songId) => {
+    const tried = [];
+    const download = async (url, from) => {
+      const res = await miscFetch(url, { headers: { 'User-Agent': SONG_UA }, signal: AbortSignal.timeout(120000) }, `Original song download (song ${songId}, ${from}, for Discord)`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (Number(res.headers.get('content-length')) > NONG_MAX_BYTES) throw new Error('too large');
+      const buf = Buffer.from(await res.arrayBuffer()), kind = gdSongs.audioKind(buf);
+      if (!kind) throw new Error('not an audio file');
+      return { buf, kind };
+    };
+    const song = await botSong(songId).catch(() => null);
+    const named = { name: song?.name || `Song ${songId}`, artist: song?.artist || '' };
+    // (the game server sometimes gives a plain http address: asked for over https)
+    const fromServer = song?.link || Pure.gdSongLink(String(song?.raw || '').replace(/http(:|%3A)/gi, 'https$1'));
+    try { if (!fromServer) throw new Error('no link'); return { ...(await download(fromServer, 'game server link')), ...named }; } catch (err) { tried.push(`game server: ${err.message}`); }
+    try {
+      const page = await miscFetch(`https://www.newgrounds.com/audio/listen/${songId}`, { headers: { 'User-Agent': SONG_UA, Accept: 'text/html' }, signal: AbortSignal.timeout(15000) }, `Looked for the file of song ${songId} on Newgrounds (Discord)`);
+      if (!page.ok) throw new Error(`HTTP ${page.status}`);
+      const link = /https:\/\/audio\.ngfiles\.com\/[^"'\\\s<>]+\.(?:mp3|ogg)(?:\?[^"'\\\s<>]*)?/i.exec((await page.text()).replace(/\\\//g, '/'));
+      if (!link) throw new Error('no file on the page');
+      return { ...(await download(link[0], 'Newgrounds')), ...named };
+    } catch (err) { tried.push(`Newgrounds: ${err.message}`); }
+    try {
+      const info = gdFolderInfo();
+      if (!info.ok) throw new Error('folder not set');
+      const file = ['mp3', 'ogg'].map(x => path.join(info.dir, `${songId}.${x}`)).find(f => fs.existsSync(f));
+      if (!file) throw new Error('not downloaded in the game');
+      const buf = fs.readFileSync(file), kind = gdSongs.audioKind(buf);
+      if (!kind) throw new Error('not an audio file');
+      return { buf, kind, ...named, note: 'From your Geometry Dash folder. If you replaced this song, this is the replacement.' };
+    } catch (err) { tried.push(`GD folder: ${err.message}`); }
+    return { error: `Couldn’t get the original song.\n-# ${tried.join(' · ')}` };
+  },
+  refresh: async (mode, id) => { // the Refresh button: ask again instead of using saved copies
+    nongIdxAt = 0;
+    if (mode && id) await LEVEL_LOADERS.detail(mode, id, { force: true }).catch(() => {});
+  },
+  changelog: (page, mode) => apiFetch(ENDPOINTS.changelog(page, mode)),
+  colour: pictureColour,
+  isPrivate: () => loadSettings().discordPrivate !== false,
+  setPrivate: (on) => saveSettings({ discordPrivate: !!on }),
+  remove: (m) => discordPost(`https://discord.com/api/v10/channels/${m.channel_id}/messages/${m.id}`, undefined, 'Cleared an older Discord panel', { Authorization: `Bot ${loadBotToken()}` }, 'DELETE'),
+  make: (request) => botAsk('bot:make', request, 90000),
+  lists: () => readList(storePath('custom-lists')).map(l => String(l.name)),
+  queue: (mode, id) => apiFetch(ENDPOINTS.submissionQueue(id, mode)).catch(() => null),
+  nongs: async (songId, levelId) => nongIndex.lookup(await loadNongIndex(), songId, levelId).entries,
+  nongFile: async (key) => { // listening only: kept in memory, nothing is written or installed
+    const entry = (await loadNongIndex()).byKey.get(key);
+    if (!entry || !nongIndex.isDownloadUrl(entry.url)) return { error: 'That NONG is not in the list any more.' };
+    return { ...(await downloadNongBuffer(entry, 'to play it in Discord')), name: entry.name, artist: entry.artist };
+  },
+  detail: (mode, id) => LEVEL_LOADERS.detail(mode, id).catch(() => null),
+  creators: (mode, id) => LEVEL_LOADERS.creators(mode, id).catch(() => []),
+}));
+let hostFile = null;
+function botHost() {
+  if (hostFile) return hostFile;
+  const file = path.join(userDataDir(), 'bot-machine.json');
+  let id;
+  try { id = JSON.parse(fs.readFileSync(file, 'utf8')).id; } catch { /* first time */ }
+  if (!id) { id = require('crypto').randomUUID(); fs.writeFileSync(file, JSON.stringify({ id })); }
+  hostFile = require('./bot-host').createHost({ drive, me: { id, name: require('os').hostname() } });
+  return hostFile;
+}
+const stopBot = (state) => { if (bot) bot.stop(); bot = null; botKey = ''; botState = state; };
+const hostingOff = () => saveSettings({ discordWebhook: { ...hookConfig(), commands: false } });
+let botBusy = Promise.resolve();
+// Starts or stops the bot. Asked of Google Drive every time, so two computers never both host it.
+function refreshBot(verify) {
+  botBusy = botBusy.then(async () => {
+    const c = hookConfig(), token = c.commands && c.userId ? loadBotToken() : '';
+    if (!token) return stopBot('off');
+    if (bot && token === botKey && verify !== true) return; // saving the message design doesn't ask Drive again
+    let claim;
+    try { claim = await botHost().claim(); } catch { return stopBot('unchecked'); }
+    if (!claim.ok) { hostingOff(); return stopBot('elsewhere'); }
+    if (bot && token === botKey) return;
+    stopBot('off');
+    botKey = token;
+  bot = require('./discord-bot').createBot({
+    token,
+    onState: (s) => { botState = s; },
+    onReady: (appId) => discordPost(`https://discord.com/api/v10/applications/${appId}/commands`, botCommands().list, 'Registered Discord slash commands', { Authorization: `Bot ${token}` }, 'PUT'),
+    onInteraction: (i) => { botCommands().handle(i).catch(() => {}); },
+  });
+  }).catch(() => {});
+  return botBusy;
+}
+setInterval(() => { if (app.isReady() && hookConfig().commands) refreshBot(true); }, 5 * 60 * 1000);
+ipcMain.handle('webhook:host', async (e, on, force) => {
+  if (!fromApp(e)) return { ok: false, error: 'Not allowed.' };
+  try {
+    if (!on) { hostingOff(); await refreshBot(); await botHost().release(); return { ok: true }; }
+    const claim = await botHost().claim(force === true);
+    if (!claim.ok) return { ok: false, taken: true, error: `${String(claim.host.name || 'Another computer')} is already hosting the bot. Turn it off there first.` };
+    saveSettings({ discordWebhook: { ...hookConfig(), commands: true } });
+    await refreshBot();
+    return { ok: true, unchecked: claim.unchecked };
+  } catch (err) {
+    return { ok: false, error: `Google Drive couldn’t be checked: ${err.message}` };
+  }
+});
+app.on('will-quit', () => { if (bot) bot.stop(); });
+ipcMain.handle('webhook:botState', (e) => (fromApp(e) ? botState : 'off'));
+
 // New levels: every few minutes (Settings › Desktop notifications) both lists are asked for, in the background too. The ids of the last look are kept;
 // the first look only remembers them, so nothing is announced for levels that were already there.
 const levelWatchFile = () => path.join(userDataDir(), 'level-watch.json');
 let levelWatchBusy = false, levelWatchLast = 0;
 async function levelWatchTick() {
   const s = loadSettings();
-  if (s.notifyNewLevels !== true || levelWatchBusy) return;
+  if ((s.notifyNewLevels !== true && !hookWants('newLevel')) || levelWatchBusy) return;
   const mins = [15, 30, 60, 120].includes(Number(s.newLevelsMins)) ? Number(s.newLevelsMins) : 30;
   if (Date.now() - levelWatchLast < mins * 60000) return;
   levelWatchBusy = true; levelWatchLast = Date.now();
@@ -1349,7 +1604,10 @@ async function levelWatchTick() {
     }
     store.at = Date.now();
     fs.writeFileSync(levelWatchFile(), JSON.stringify(store));
-    for (const f of found) queueNotification({ ...Pure.describeNewLevels(f.fresh, f.mode), tab: 'list', refresh: true });
+    for (const f of found) {
+      if (s.notifyNewLevels === true) queueNotification({ ...Pure.describeNewLevels(f.fresh, f.mode), tab: 'list', refresh: true });
+      if (hookWants('newLevel')) for (const l of f.fresh.slice(0, 10)) sendWebhook('newLevel', Pure.webhookVars('newLevel', l, f.mode, 'Added to the list'));
+    }
   } catch (err) {
     console.warn('New levels check failed:', err && err.message);
   } finally { levelWatchBusy = false; }
@@ -1492,7 +1750,7 @@ ipcMain.handle('media:active', (e, on) => {
 app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch { /* quitting anyway */ } });
 
 ipcMain.handle('settings:get', async () => loadSettings());
-ipcMain.handle('settings:set', async (_e, patch) => { const r = saveSettings(patch && typeof patch === 'object' ? patch : {}); refreshTrayMenu(); return r; });
+ipcMain.handle('settings:set', async (_e, patch) => { const r = saveSettings(patch && typeof patch === 'object' ? patch : {}); refreshTrayMenu(); if (patch && patch.discordWebhook) refreshBot(); return r; });
 
 // Recolours the native window buttons to match the current theme.
 ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
@@ -1512,6 +1770,7 @@ ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
 //  - The folder is the setting `gdSongsDir` (found automatically, or chosen by hand). It is not synced: it is a path on this computer.
 // ---------------------------------------------------------------------------
 const gdSongs = require('./gd-songs');
+const deathTracker = require('./death-tracker');
 const { PreviewStream } = require('./preview-stream');
 const nongIndex = require('./nong-index');
 const NONG_FRESH_MS = 12 * 60 * 60 * 1000, NONG_MAX_BYTES = 150 * 1024 * 1024;
@@ -1575,6 +1834,13 @@ ipcMain.handle('gd:pick', async () => {
   saveSettings({ gdSongsDir: r.filePaths[0] });
   return gdFolderInfo();
 });
+// Death Tracker (Geode mod elohmrow.death_tracker): read only, from the game's data folder (the saved one, then the known places). Nothing is requested online.
+const dtInspect = () => { const saved = loadSettings().gdSongsDir; return deathTracker.inspect([typeof saved === 'string' ? saved : '', ...gdSongs.candidateFolders()]); };
+ipcMain.handle('dt:status', async () => {
+  const i = dtInspect();
+  return { installed: i.installed, dir: i.dir, levels: i.installed && i.hasLevels ? deathTracker.listLevels(i.levelsDir) : [] };
+});
+ipcMain.handle('dt:level', async (_e, id) => { const i = dtInspect(); return i.installed && i.hasLevels ? deathTracker.readLevel(i.levelsDir, id) : null; });
 ipcMain.handle('gd:openFolder', async () => { const i = gdFolderInfo(); if (i.ok) shell.openPath(i.dir); return i.ok; });
 // Is Geometry Dash running? true / false / null (unknown). And: start it, but only when it is not already running.
 // It is started the way it is installed here (gdSongs.findGame): through Steam when Steam has it, otherwise its program is started
@@ -2015,6 +2281,79 @@ ipcMain.handle('levelDl:start', (e, payload) => {
   levelDlRun(list, kinds).catch(() => { levelDl.running = false; levelDlSend(true); });
   return { ok: true, total: list.length };
 });
+// ---- Tag descriptions ----
+// A tag's description only comes with the whole tag (a level detail carries it). Pure.tagNames learns it whenever a whole tag goes by; what was
+// learned is kept in tag-info.json and sent to the page, which shows it when a tag is hovered. No request is made for this on its own:
+// the descriptions come from level details the app loads anyway, from the saved level data, and from "Load descriptions" in the tag panel.
+const tagInfoPath = () => path.join(userDataDir(), 'tag-info.json');
+let tagInfoFileRead = false, tagInfoScanned = false, tagInfoSent = 0, tagInfoTimer = null, tagLoadBusy = false;
+function readTagInfoFile() {
+  if (tagInfoFileRead) return;
+  tagInfoFileRead = true;
+  try { Pure.loadTagInfo(JSON.parse(fs.readFileSync(tagInfoPath(), 'utf8'))); } catch { /* none saved yet */ }
+  tagInfoSent = Pure.tagInfoVersion();
+}
+function tagInfoChanged() {
+  if (!tagInfoFileRead) readTagInfoFile();
+  if (Pure.tagInfoVersion() === tagInfoSent) return;
+  tagInfoSent = Pure.tagInfoVersion();
+  clearTimeout(tagInfoTimer);
+  tagInfoTimer = setTimeout(() => {
+    try { fs.writeFileSync(tagInfoPath(), JSON.stringify(Pure.tagInfoList())); } catch { /* the next change saves it */ }
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('tags:updated');
+  }, 600);
+}
+ipcMain.handle('tags:info', async (e) => {
+  if (!fromApp(e)) return [];
+  readTagInfoFile();
+  if (!tagInfoScanned) { // the level details already saved on disk carry whole tags
+    tagInfoScanned = true;
+    try { for (const [, item] of lsOf('detail').items) { const d = item && item.v; if (d && Array.isArray(d.tags)) Pure.tagNames(d.tags); } } catch { /* saved data not readable */ }
+    tagInfoChanged();
+  }
+  return Pure.tagInfoList();
+});
+// Asks for level details (slowly, a few at a time, each one shown in the request log) until every tag of the saved lists has a description,
+// choosing the levels that carry the most tags still missing one. Only when the button in the tag panel is pressed.
+ipcMain.handle('tags:loadDescriptions', async (e) => {
+  if (!fromApp(e)) return { ok: false };
+  if (tagLoadBusy) return { ok: false, busy: true };
+  tagLoadBusy = true;
+  try {
+    readTagInfoFile();
+    const levels = [];
+    for (const mode of ['classic', 'platformer']) {
+      let list = [];
+      try { const c = JSON.parse(await fs.promises.readFile(levelsCacheFile(mode), 'utf8')); if (c && Array.isArray(c.levels)) list = c.levels; } catch { /* not saved */ }
+      for (const l of list) {
+        if (!l || typeof l !== 'object' || !Array.isArray(l.tags) || l.level_id == null) continue;
+        const names = [...new Set(l.tags.flatMap(t => Pure.tagNames([t])))];
+        if (names.length) levels.push({ mode, id: l.level_id, names });
+      }
+    }
+    const need = () => new Set(levels.flatMap(l => l.names).filter(n => !Pure.tagInfoOf(n)));
+    const used = new Set();
+    let requests = 0, dry = 0;
+    while (need().size && requests < 60 && dry < 6) {
+      const want = need();
+      let best = null, bestN = 0;
+      for (const l of levels) {
+        if (used.has(`${l.mode}:${l.id}`)) continue;
+        const n = l.names.filter(x => want.has(x)).length;
+        if (n > bestN) { best = l; bestN = n; }
+      }
+      if (!best) break;
+      used.add(`${best.mode}:${best.id}`);
+      requests++;
+      const before = want.size;
+      try { const d = await LEVEL_LOADERS.detail(best.mode, best.id); if (d && Array.isArray(d.tags)) Pure.tagNames(d.tags); } catch { /* the next level is tried */ }
+      dry = need().size < before ? 0 : dry + 1;
+      await new Promise(r => setTimeout(r, 150));
+    }
+    tagInfoChanged();
+    return { ok: true, requests, missing: need().size, known: Pure.tagInfoList().length };
+  } finally { tagLoadBusy = false; }
+});
 // Settings › Saved level data › Export tags: a file listing every tag id of the saved level lists with its name and category.
 // The names come from saved level details; for any id still without one, a level that has it is asked for (one at a time, slowly; the
 // requests show in the request log). It also holds a sample of a list entry and of a detail answer, to show how the data is shaped.
@@ -2223,6 +2562,15 @@ ipcMain.handle('api:getMyProfile', async (_e, mode) => {
     if (mode === 'platformer') return apiFetch(ENDPOINTS.profile(data.id, mode)); // the id works for both lists
   }
   return data;
+});
+
+// The ranks for the Personal list stats' rank history: the signed-in player's profile for one list. It is only asked for when the player's id is already
+// known (saved by My profile), so nothing is requested that could not work. The request is logged like every API call.
+ipcMain.handle('api:getMyRank', async (_e, mode) => {
+  if (!loadApiKey()) return null;
+  const id = loadMyId();
+  if (!id) return null;
+  return apiFetch(ENDPOINTS.profile(id, mode === 'platformer' ? 'platformer' : 'classic'));
 });
 
 ipcMain.handle('auth:setMyId', async (_e, id) => {
@@ -2467,6 +2815,7 @@ app.whenReady().then(async () => {
   powerMonitor.on('resume', () => { logEvent('resume'); setTimeout(repaintMain, 500); }); // after sleep the window can come back grey
   powerMonitor.on('unlock-screen', () => setTimeout(repaintMain, 500));
   if (loadApiKey()) startPolling();
+  refreshBot();
 
   app.on('second-instance', () => {
     if (mainWindow) {

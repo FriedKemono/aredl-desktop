@@ -18,6 +18,8 @@ renderer/
   features.js        extras: modals (fx.openModal), command palette, pick a level, filters, lists, sync UI, refresh popup
   packs.js           Packs tab, pack view, packs of a level
   card.js            the cards (level, profile, list, recap): canvas drawing and their window
+  death-tracker.js   (main process) reads the Geode mod Death Tracker's files, read only
+  notes.js           Personal list › Notes page (notes and a day counter per level)
   compare.js         Compare with me (a profile against your own completions)
   queue.js           the video queue (plays in the corner player)
   extras.js          desktop notification settings and click handling, Display problems settings, the update notice
@@ -33,7 +35,7 @@ tests/               `npm test` (node --test): pure.js, settings-transfer.js, th
 scripts/             dist.js, ship.js, publish-release.js, release-notes.js, adhoc-sign.js
 ```
 
-Renderer scripts are plain scripts (not modules) loaded in this order: `countries.js, releases.js, pure.js, panel-fx.js, app.js, features.js, packs.js, extras.js, card.js, compare.js, queue.js, tour.js, whatsnew.js`. Top-level `const`/`let`/`function` in one are visible to the later ones. Code that runs at load time may only use things defined earlier.
+Renderer scripts are plain scripts (not modules) loaded in this order: `countries.js, releases.js, pure.js, panel-fx.js, app.js, features.js, packs.js, extras.js, card.js, compare.js, notes.js, queue.js, tour.js, whatsnew.js`. Top-level `const`/`let`/`function` in one are visible to the later ones. Code that runs at load time may only use things defined earlier.
 
 ## Two processes
 

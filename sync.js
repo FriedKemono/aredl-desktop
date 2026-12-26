@@ -64,6 +64,8 @@ function payloadOf(id, src) {
     case 'filters': return L('filters', src.savedFilters);
     case 'demonlist': return { overrides: L('demonlist', src.thumbOverrides), tools: demonTools(src.settings) };
     case 'personal': return L('personal', src.personal);
+    case 'notes': return L('notes', src.notes);
+    case 'rankHistory': return L('rankHistory', src.rankHistory);
     case 'notifications': return L('notifications', src.clearedNotifications);
     case 'following': return { following: L('following', src.following), notices: L('followNotifications', src.followNotifications) };
     default: return null;
@@ -81,7 +83,7 @@ function cleanRemote(id, raw) {
     }
     case 'following': return { following: transfer.cleanList('following', isObj(raw) ? raw.following : []).items, notices: transfer.cleanList('followNotifications', isObj(raw) ? raw.notices : []).items };
     case 'demonlist': return { overrides: transfer.cleanList('demonlist', isObj(raw) ? raw.overrides : raw).items, tools: demonTools(isObj(raw) ? raw.tools : null) }; // (a save from before the buttons were part of it is just the list)
-    case 'favourites': case 'lists': case 'filters': case 'personal': case 'notifications': return transfer.cleanList(id, raw).items;
+    case 'favourites': case 'lists': case 'filters': case 'personal': case 'notes': case 'rankHistory': case 'notifications': return transfer.cleanList(id, raw).items;
     default: return null;
   }
 }
@@ -102,13 +104,17 @@ const NEEDS_KEY = 'Sign in with your AREDL API key first. Each API key has its o
 function createSync({ userDataDir, io, now = () => Date.now(), log = console, fileName = () => SYNC_FILE }) {
   const statePath = () => path.join(userDataDir(), 'sync-state.json');
   const backupDir = () => path.join(userDataDir(), 'sync-backups');
-  const defaults = () => ({ folder: null, enabled: false, parts: ['settings', 'favourites', 'lists', 'filters', 'demonlist', 'following', 'personal'], hashes: {}, counts: {}, lastSyncAt: null, lastSummary: null });
+  const defaults = () => ({ folder: null, enabled: false, parts: ['settings', 'favourites', 'lists', 'filters', 'demonlist', 'following', 'personal', 'notes', 'rankHistory'], hashes: {}, counts: {}, lastSyncAt: null, lastSummary: null });
   let state = null;
   function load() {
     if (state) return state;
     try { state = { ...defaults(), ...JSON.parse(fs.readFileSync(statePath(), 'utf8')) }; } catch { state = defaults(); }
     if (!Array.isArray(state.parts)) state.parts = defaults().parts;
     state.parts = state.parts.filter(p => SECTION_IDS.includes(p));
+    // parts added by a later version join an existing choice once (a part that was switched off afterwards stays off)
+    const NEW_PARTS = ['notes', 'rankHistory'], known = Array.isArray(state.knownParts) ? state.knownParts : [];
+    NEW_PARTS.filter(p => !known.includes(p)).forEach(p => { if (!state.parts.includes(p)) state.parts.push(p); });
+    state.knownParts = NEW_PARTS.slice();
     if (!isObj(state.hashes)) state.hashes = {};
     return state;
   }
@@ -206,6 +212,14 @@ function createSync({ userDataDir, io, now = () => Date.now(), log = console, fi
       if (!localChanged && remoteChanged) { if (passive) { result.waiting.push(id); continue; } pull(rem); continue; }
       // both sides changed (or settings that never matched): keep the newer, save the other
       if (passive) { result.waiting.push(id); continue; }
+      if (id === 'rankHistory') { // ranks are only ever added, so the records of both computers are kept
+        backup(id, 'before-merge-local', local); backup(id, 'before-merge-remote', rem);
+        io.apply(id, mergeBlocks(id, local, rem));
+        const final = payloadOf(id, io.source());
+        doc.sections[id] = { updatedAt: new Date(now()).toISOString(), data: final };
+        st.hashes[id] = hash(final); writeNeeded = true; result.merged.push(id);
+        continue;
+      }
       if (localAt >= remoteAt) { backup(id, 'replaced-remote', rem); push(); result.conflicts.push({ id, kept: 'this computer' }); }
       else { backup(id, 'replaced-local', local); pull(rem); result.conflicts.push({ id, kept: 'the other computer' }); }
     }
@@ -239,7 +253,7 @@ function createSync({ userDataDir, io, now = () => Date.now(), log = console, fi
     return out;
   }
   // What differs between this app and the folder's save, part by part, without changing anything (the "List the changes" button).
-  const itemName = (it) => String((it && (it.name || (it.snap && it.snap.name) || it.level_name || it.title)) || (it && (it.level_id ?? it.id)) || 'Item');
+  const itemName = (it) => String((it && (it.name || (it.snap && it.snap.name) || it.level_name || it.title)) || (it && (it.level_id ?? it.id ?? it.at)) || 'Item');
   function diffList(kind, local, rem) {
     const keyOf = transfer.ITEM_KEY[kind] || ((x) => String(x && (x.id ?? x.level_id)));
     const lm = new Map(local.map(x => [keyOf(x), x])), rm = new Map(rem.map(x => [keyOf(x), x]));

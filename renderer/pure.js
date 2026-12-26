@@ -519,13 +519,33 @@
   const TAG_NAMES = new Map(TAG_ROWS.map(r => [r[0], r[1]]));
   const TAG_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const tagRank = (name) => { const i = TAG_ORDER.indexOf(name); return i === -1 ? 1e6 : i; };
+  // The description of a tag comes with the whole tag (a level detail sends it), never with an id, so it is learned the first time a whole tag goes
+  // by and kept by name (lower case). The main process saves what was learned (tag-info.json) and the page loads it, so a tag can show its description
+  // when it is hovered. `tagInfoVersion()` goes up whenever something new or changed was learned.
+  const TAG_INFO = new Map();
+  let tagInfoVer = 0;
+  function noteTagInfo(t) {
+    const desc = typeof t.description === 'string' ? t.description.trim().slice(0, 600) : '';
+    if (!desc || !t.name) return;
+    const key = String(t.name).toLowerCase(), cur = TAG_INFO.get(key);
+    if (cur && cur.description === desc) return;
+    TAG_INFO.set(key, { name: String(t.name), description: desc, category: typeof t.category === 'string' ? t.category.slice(0, 60) : null });
+    tagInfoVer++;
+  }
+  const tagInfoOf = (name) => TAG_INFO.get(String(name == null ? '' : name).toLowerCase()) || null;
+  const tagInfoList = () => [...TAG_INFO.values()];
+  const tagInfoVersion = () => tagInfoVer;
+  // Loads a saved list ([{ name, description, category }]); anything that is not shaped like that is skipped.
+  function loadTagInfo(list) {
+    for (const i of Array.isArray(list) ? list.slice(0, 2000) : []) if (i && typeof i.name === 'string') noteTagInfo(i);
+  }
   // A list of tags (ids, whole tags or names) as a list of names, in the usual order. An id that is not known yet is left out.
   function tagNames(tags) {
     const out = [], seen = new Set();
     for (const t of Array.isArray(tags) ? tags : []) {
       let name = null;
       if (typeof t === 'string') name = TAG_ID_RE.test(t) ? (TAG_NAMES.get(t.toLowerCase()) || TAG_NAMES.get(t) || null) : t;
-      else if (t && typeof t === 'object' && typeof t.name === 'string') { name = t.name; if (typeof t.id === 'string' && TAG_ID_RE.test(t.id) && !TAG_NAMES.has(t.id)) TAG_NAMES.set(t.id, t.name); }
+      else if (t && typeof t === 'object' && typeof t.name === 'string') { name = t.name; if (typeof t.id === 'string' && TAG_ID_RE.test(t.id) && !TAG_NAMES.has(t.id)) TAG_NAMES.set(t.id, t.name); noteTagInfo(t); }
       if (name && !seen.has(name.toLowerCase())) { seen.add(name.toLowerCase()); out.push(name); }
     }
     return out.sort((a, b) => tagRank(a) - tagRank(b) || a.localeCompare(b));
@@ -653,6 +673,52 @@
     return Number.isFinite(v) ? v : 0;
   }
 
+  // ---- Rank history: where the player's completions (or personal list) would stand on the leaderboard, kept as one record per list and source each run ----
+  // A record: { mode, source ('account' | 'personal'), at (ISO), country (ISO 3166-1 numeric or null), ranks: { TotalPoints: { g, c }, RawPoints, ExtremeCount, Hardest } }
+  // `g` is the rank over everyone, `c` the rank inside the player's own country; either is null when it could not be worked out.
+  const RANK_SORTINGS = LB_ORDERS.map(o => o[0]);
+  const RANK_SOURCES = [['account', 'Completions'], ['personal', 'Personal list']];
+  // The points to draw for one list, source, sorting and scope ('global' over everyone, 'country' inside the player's country): [{ at (ms), rank }], oldest first.
+  // `within(ms)` may leave samples out (the Stats year and month choice).
+  function rankSeries(samples, mode, source, order, scope, within) {
+    const key = scope === 'country' ? 'c' : 'g';
+    return (Array.isArray(samples) ? samples : [])
+      .filter(s => s && (s.mode || 'classic') === mode && s.source === source && s.ranks && s.ranks[order] && Number.isFinite(s.ranks[order][key]))
+      .map(s => ({ at: Date.parse(s.at), rank: s.ranks[order][key], country: s.country ?? null }))
+      .filter(p => Number.isFinite(p.at) && (!within || within(p.at)))
+      .sort((a, b) => a.at - b.at);
+  }
+  // Axis for a rank chart: whole numbers with a few guide lines; the best rank (smallest) is at the top.
+  function rankScale(values, want = 4) {
+    const lo = Math.min(...values), hi = Math.max(...values), pad = Math.max(1, Math.ceil((hi - lo) * 0.12));
+    const top = Math.max(1, lo - pad), bottom = hi + pad, span = Math.max(1, bottom - top);
+    const raw = span / want, mag = 10 ** Math.floor(Math.log10(raw)), norm = raw / mag;
+    const step = Math.max(1, (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag);
+    const first = Math.max(1, Math.floor(top / step) * step), ticks = [];
+    for (let v = first; v < bottom + step; v += step) { ticks.push(v); if (v >= bottom) break; }
+    if (ticks[0] === 0) ticks[0] = 1;
+    return { min: ticks[0], max: ticks[ticks.length - 1], ticks: ticks.length > 1 ? ticks : [ticks[0], ticks[0] + 1].map(v => v) };
+  }
+
+  // ---- Death Tracker graphs: how often an attempt gets to a percent (reach) and gets past it once there (pass) ----
+  // agg: { f0: { percent: deaths }, runs: [[from, to, count]…] } as the Death Tracker reader returns it. source: 'f0' (attempts from 0), 'runs' or 'both'.
+  // Each attempt covers the percents from where it started to where it ended; one that ends before 100 died at its last percent.
+  // reach(p) = attempts that got to p / attempts that started at or before p;  pass(p) = 1 - deaths at p / attempts that got to p (not defined at 100).
+  function deathRates(agg, source) {
+    const startDiff = new Array(102).fill(0), reachDiff = new Array(102).fill(0), died = new Array(101).fill(0);
+    let total = 0;
+    const add = (a, b, n) => { if (!(n > 0) || a > b) return; startDiff[a] += n; reachDiff[a] += n; reachDiff[b + 1] -= n; if (b < 100) died[b] += n; total += n; };
+    if (source !== 'runs') Object.entries((agg && agg.f0) || {}).forEach(([p, n]) => { const x = Number(p); if (x >= 0 && x <= 100) add(0, x, n); });
+    if (source !== 'f0') ((agg && agg.runs) || []).forEach(([a, b, n]) => { if (a >= 0 && b <= 100) add(a, b, n); });
+    const out = [];
+    let started = 0, reached = 0;
+    for (let p = 0; p <= 100; p++) {
+      started += startDiff[p]; reached += reachDiff[p];
+      out.push({ p, started, reached, died: died[p], reach: started > 0 ? reached / started : null, pass: p < 100 && reached > 0 ? 1 - died[p] / reached : null });
+    }
+    return { total, points: out };
+  }
+
   // What the points what-if compares, per sorting, so a rank can be worked out against any way of sorting the leaderboard. Bigger is better:
   // total points, raw points (without pack points), extreme count, and for Hardest the negated position of the hardest level (a smaller position
   // is harder; nothing completed, or a level whose position is not known, is -Infinity). `positionOf(levelId)` gives a level's position or null.
@@ -671,5 +737,143 @@
     return mine.total;
   }
 
-  return { LB_ORDERS, leaderboardRank, leaderboardScore, whatIfScore, clockText, vizBands, vizLevel, vizDetectRange, vizEaseRange, VIZ_RANGES, CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission, queueTotal, queuePosition, serverEta, addQueueSample, queueEta, formatEta, isWaitingSubmission, TAG_ROWS, TAG_ORDER, tagNames, normalizeTags, gdSongLink };
+  // ---- More list filters ----
+  // Does a number fit a range written like the search box writes it: 5, 1-75, >150, <=20 (the same form as pos:). null when the text is not a range.
+  function matchRange(value, text) {
+    const m = String(text == null ? '' : text).trim().match(/^(<=|>=|<|>)?\s*(\d+(?:\.\d+)?)(?:\s*-\s*(\d+(?:\.\d+)?))?$/);
+    if (!m) return null;
+    if (value == null || value === '' || !Number.isFinite(Number(value))) return false;
+    const v = Number(value), a = Number(m[2]);
+    if (m[3] != null) return v >= a && v <= Number(m[3]);
+    switch (m[1]) { case '<': return v < a; case '<=': return v <= a; case '>': return v > a; case '>=': return v >= a; default: return v === a; }
+  }
+  // The filters of the list that sit under the tag button, besides the tags and the EDEL range. Everything starts open ('any' / null).
+  // Points are the points the list shows (the API sends ten times that).
+  const EXTRA_DEFAULT = { posMin: null, posMax: null, pointsMin: null, pointsMax: null, gddlMin: null, gddlMax: null, edel: 'any', twoPlayer: 'any', raw: 'any', fav: 'any', follow: 'any' };
+  const EXTRA_EDEL = ['any', 'rated', 'unrated', 'pending'], EXTRA_YESNO = ['any', 'yes', 'no'];
+  function cleanExtra(x) {
+    const o = x && typeof x === 'object' ? x : {};
+    const num = (v, max) => (v !== '' && v != null && Number.isFinite(Number(v)) && Number(v) >= 0 ? Math.min(max, Number(v)) : null);
+    const pick = (v, list) => (list.includes(v) ? v : 'any');
+    return {
+      posMin: num(o.posMin, 100000), posMax: num(o.posMax, 100000), pointsMin: num(o.pointsMin, 100000), pointsMax: num(o.pointsMax, 100000),
+      gddlMin: num(o.gddlMin, 100), gddlMax: num(o.gddlMax, 100), edel: pick(o.edel, EXTRA_EDEL),
+      twoPlayer: pick(o.twoPlayer, EXTRA_YESNO), raw: pick(o.raw, EXTRA_YESNO), fav: pick(o.fav, EXTRA_YESNO), follow: pick(o.follow, EXTRA_YESNO),
+    };
+  }
+  // How many of the filters are set (a from / to pair is one filter).
+  function extraCount(x) {
+    if (!x) return 0;
+    const pair = (a, b) => (a != null || b != null ? 1 : 0);
+    return pair(x.posMin, x.posMax) + pair(x.pointsMin, x.pointsMax) + pair(x.gddlMin, x.gddlMax)
+      + (x.edel && x.edel !== 'any' ? 1 : 0) + (x.twoPlayer !== 'any' ? 1 : 0) + (x.raw !== 'any' ? 1 : 0) + (x.fav !== 'any' ? 1 : 0) + (x.follow !== 'any' ? 1 : 0);
+  }
+  // Does a level pass the filters? `ctx.isFav(id)` and `ctx.isFollow(id)` answer for favourites and followed levels.
+  function levelExtraOk(l, x, ctx) {
+    if (!x || !extraCount(x)) return true;
+    const within = (v, lo, hi) => (lo == null && hi == null) || (v != null && Number.isFinite(v) && (lo == null || v >= lo) && (hi == null || v <= hi));
+    if (!within(l.position == null ? null : Number(l.position), x.posMin, x.posMax)) return false;
+    if (!within(l.points == null ? null : Number(l.points) / 10, x.pointsMin, x.pointsMax)) return false;
+    if (!within(l.gddl_tier == null || l.gddl_tier === '' ? null : Number(l.gddl_tier), x.gddlMin, x.gddlMax)) return false;
+    if (x.edel === 'rated' && l.edel_enjoyment == null) return false;
+    if (x.edel === 'unrated' && (l.edel_enjoyment != null || l.is_edel_pending === true)) return false;
+    if (x.edel === 'pending' && l.is_edel_pending !== true) return false;
+    const yn = (mode, v) => mode === 'any' || (mode === 'yes') === v;
+    if (!yn(x.twoPlayer, l.two_player === true)) return false;
+    if (!yn(x.raw, l.requires_raw_footage === true)) return false;
+    if (x.fav !== 'any' && !yn(x.fav, !!(ctx && ctx.isFav && ctx.isFav(l.level_id)))) return false;
+    if (x.follow !== 'any' && !yn(x.follow, !!(ctx && ctx.isFollow && ctx.isFollow(l.level_id)))) return false;
+    return true;
+  }
+
+  // The click history of a note on the Personal list's Notes page: every + and − is kept as { at, d (1 or -1), days (the counter after the click) },
+  // oldest first, and only the newest NOTE_HISTORY_MAX are kept. Notes saved before the history existed simply have none yet.
+  const NOTE_HISTORY_MAX = 500;
+  function addNoteClick(note, dir, at) {
+    const list = Array.isArray(note.history) ? note.history : [];
+    list.push({ at, d: dir > 0 ? 1 : -1, days: note.days });
+    note.history = list.length > NOTE_HISTORY_MAX ? list.slice(-NOTE_HISTORY_MAX) : list;
+    return note.history;
+  }
+
+  // Discord webhook messages (Components V2). The main process sends what buildWebhook returns; the editor's preview draws the same object.
+  const HOOK_TYPES = { newLevel: 'New level', follow: 'Followed level', account: 'AREDL notification' };
+  const HOOK_VARS = ['level', 'position', 'level_id', 'mode', 'type', 'change', 'points', 'gddl', 'nlw', 'edel', 'link', 'date', 'time'];
+  const hookDefault = (color, title, body) => ({ on: true, color, title, body, above: '', footer: '{type} • {date}', picture: 'large', divider: true, button: true, buttonLabel: 'Open on AREDL' });
+  const HOOK_DEFAULTS = {
+    newLevel: hookDefault('#4ade80', 'New level: {level}', '**{level}** was added at **#{position}** on the {mode} list.'),
+    follow: hookDefault('#facc15', '{level}', '{change}\nNow at **#{position}**.'),
+    account: { ...hookDefault('#3b82f6', 'AREDL notification', '{change}'), on: false, picture: 'none', button: false },
+  };
+  function cleanWebhook(v) {
+    const o = v && typeof v === 'object' ? v : {}, s = (x, d, n) => (typeof x === 'string' ? x.slice(0, n) : d), b = (x, d) => (typeof x === 'boolean' ? x : d);
+    const out = { on: b(o.on, false), commands: b(o.commands, false), method: o.method === 'dm' ? 'dm' : 'webhook', userId: /^\d{17,20}$/.test(o.userId) ? o.userId : '', pings: b(o.pings, false), name: s(o.name, 'AREDL', 80), avatar: s(o.avatar, '', 500), types: {} };
+    for (const k of Object.keys(HOOK_DEFAULTS)) {
+      const d = HOOK_DEFAULTS[k], t = (o.types && o.types[k]) || {};
+      out.types[k] = {
+        on: b(t.on, d.on), color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : d.color,
+        above: s(t.above, d.above, 400), title: s(t.title, d.title, 256), body: s(t.body, d.body, 2900), footer: s(t.footer, d.footer, 400),
+        picture: t.picture === 'thumb' ? 'large' : ['none', 'large'].includes(t.picture) ? t.picture : d.picture, // (square 'thumb' pictures are gone)
+        autoColor: b(t.autoColor, true),
+        divider: b(t.divider, d.divider), button: b(t.button, d.button), buttonLabel: s(t.buttonLabel, d.buttonLabel, 80),
+      };
+    }
+    return out;
+  }
+  function webhookVars(type, level, mode, change, now = Date.now()) {
+    const l = level || {}, has = (x) => (x == null || x === '' ? '—' : String(x)), id = /^\d+$/.test(String(l.level_id)) ? String(l.level_id) : '';
+    return {
+      level: has(l.name), position: has(l.position), level_id: id || '—', mode: mode === 'platformer' ? 'Platformer' : 'Classic', type: HOOK_TYPES[type] || '', change: change || '',
+      points: typeof l.points === 'number' ? String(l.points / 10) : '—', gddl: has(l.gddl_tier), nlw: has(l.nlw_tier), edel: has(l.edel_enjoyment),
+      link: `https://aredl.net/${mode === 'platformer' ? 'platformer/' : ''}list${id ? `/${id}` : ''}`,
+      date: `<t:${Math.floor(now / 1000)}:d>`, time: `<t:${Math.floor(now / 1000)}:R>`,
+    };
+  }
+  function buildWebhook(config, type, vars) {
+    const c = cleanWebhook(config), t = c.types[type];
+    // values from outside can't add formatting or pings; the link and the time stay as they are
+    const safe = (k, v) => (k === 'link' || k === 'time' || k === 'date' ? v : String(v).replace(/[\\*_~`|[\]]/g, '\\$&').replace(/([@<])/g, '$1\u200b'));
+    const fill = (str, n, raw) => str.replace(/\{(\w+)\}/g, (m, k) => (HOOK_VARS.includes(k) ? (raw ? String(vars[k]) : safe(k, vars[k])) : m)).trim().slice(0, n);
+    const text = (content) => ({ type: 10, content });
+    const title = fill(t.title, 256), body = fill(t.body, 2900), footer = fill(t.footer, 400), above = fill(t.above, 400);
+    const main = [title && `### ${title}`, body].filter(Boolean).map(text);
+    const picture = vars.image || `https://raw.githubusercontent.com/All-Rated-Extreme-Demon-List/Thumbnails/main/levels/full/${vars.level_id}.webp`;
+    const box = [...main];
+    if (t.picture !== 'none' && /^\d+$/.test(vars.level_id)) box.push({ type: 12, items: [{ media: { url: picture } }] });
+    if (footer) { if (t.divider && box.length) box.push({ type: 14 }); box.push(text(`-# ${footer}`)); }
+    if (t.button && t.buttonLabel.trim()) box.push({ type: 1, components: [{ type: 2, style: 5, label: fill(t.buttonLabel, 80, true), url: vars.link }] });
+    if (!box.length) box.push(text(title || HOOK_TYPES[type]));
+    const out = { flags: 32768, allowed_mentions: { parse: c.pings ? ['everyone', 'roles', 'users'] : [] }, components: [...(above ? [text(above)] : []), { type: 17, accent_color: parseInt(t.color.slice(1), 16), components: box }] };
+    if (c.name.trim()) out.username = c.name.trim();
+    if (/^https:\/\/\S+$/.test(c.avatar)) out.avatar_url = c.avatar;
+    return out;
+  }
+
+  // Level search that forgives spelling: exact, start, part, initials, then how few letters differ (from the whole name or one of its words).
+  function typoDistance(a, b) {
+    let two = [], prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+    for (let i = 1; i <= a.length; i++) {
+      const row = [i];
+      for (let j = 1; j <= b.length; j++) {
+        row[j] = Math.min(prev[j] + 1, row[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) row[j] = Math.min(row[j], two[j - 2] + 1);
+      }
+      two = prev; prev = row;
+    }
+    return prev[b.length];
+  }
+  function fuzzyLevels(levels, query, limit = 8) {
+    const clean = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const spaced = clean(query), q = spaced.replace(/ /g, '');
+    if (!q) return [];
+    const near = (t) => 1 - typoDistance(q, t) / Math.max(q.length, t.length);
+    return (levels || []).map((level) => {
+      const words = clean(level.name).split(' '), n = words.join('');
+      let score = n === q ? 100 : n.startsWith(q) ? 90 : n.includes(q) ? 80 : q.length > 1 && words.map(w => w[0]).join('') === q ? 75 : 0;
+      if (!score) { const best = Math.max(near(n), ...words.map(w => near(w) * 0.95), near(n.slice(0, q.length)) * 0.9); if (best >= 0.6) score = best * 70; }
+      return { level, score };
+    }).filter(x => x.score).sort((a, b) => b.score - a.score || (a.level.position ?? 1e9) - (b.level.position ?? 1e9)).slice(0, limit).map(x => x.level);
+  }
+
+  return { fuzzyLevels, HOOK_TYPES, HOOK_VARS, HOOK_DEFAULTS, cleanWebhook, webhookVars, buildWebhook, LB_ORDERS, RANK_SORTINGS, RANK_SOURCES, deathRates, rankSeries, rankScale, leaderboardRank, leaderboardScore, whatIfScore, clockText, vizBands, vizLevel, vizDetectRange, vizEaseRange, VIZ_RANGES, CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission, queueTotal, queuePosition, serverEta, addQueueSample, queueEta, formatEta, isWaitingSubmission, TAG_ROWS, TAG_ORDER, tagNames, normalizeTags, gdSongLink, NOTE_HISTORY_MAX, addNoteClick, tagInfoOf, tagInfoList, tagInfoVersion, loadTagInfo, matchRange, EXTRA_DEFAULT, cleanExtra, extraCount, levelExtraOk };
 });

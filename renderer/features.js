@@ -59,13 +59,13 @@
   }
   fx.closeModal = () => { if (current) current.close(); };
   // A window to choose one level from the lists (by name, position or ID); resolves with the level, or null
-  fx.pickLevel = function pickLevel({ title = 'Choose a level' } = {}) {
+  fx.pickLevel = function pickLevel({ title = 'Choose a level', mode = null } = {}) { // mode: only that list's levels (both lists when left out)
     return new Promise((resolve) => {
       let picked = null;
       const m = openModal({ title, onClose: () => resolve(picked) });
       const input = el('input', 'fx-input'); input.type = 'text'; input.placeholder = 'Search by name, position or ID…'; input.setAttribute('aria-label', 'Search levels');
       const list = el('div', 'fx-pick-list'); m.body.append(input, list);
-      const pool = () => [...levelsOf('classic'), ...levelsOf('platformer')];
+      const pool = () => (mode ? [...levelsOf(mode)] : [...levelsOf('classic'), ...levelsOf('platformer')]);
       const draw = () => {
         const q = input.value.trim().toLowerCase(), all = pool();
         if (!all.length) { list.replaceChildren(el('div', 'dim', 'The level list hasn’t loaded yet.')); return; }
@@ -78,7 +78,7 @@
         }) : [el('div', 'dim', 'No level matches that.')]));
       };
       input.addEventListener('input', draw); draw(); setTimeout(() => input.focus(), 30);
-      Promise.all([ensureLevels('classic'), ensureLevels('platformer')]).then(() => { if (list.isConnected) draw(); }).catch(() => {});
+      Promise.all((mode ? [mode] : ['classic', 'platformer']).map(m => ensureLevels(m))).then(() => { if (list.isConnected) draw(); }).catch(() => {});
     });
   };
   fx.openModal = openModal;
@@ -522,6 +522,7 @@
   function paletteActions() {
     const tabs = [...document.querySelectorAll('.nav-btn[data-tab]')].map(b => ({ id: b.dataset.tab, label: (b.textContent || '').trim() })).filter(t => t.label);
     const items = tabs.map(t => ({ kind: 'Go to', label: t.label, hint: `Opens the ${t.label} tab`, keys: `open ${t.label} tab`, run: () => showTab(t.id) }));
+    items.push({ kind: 'Action', label: 'Discord messages', hint: 'Opens the message editor · Notifications tab', keys: 'discord webhook dm direct message bot notifications', run: () => { showTab('notifications'); fx.openWebhook(); } });
     items.push(
       { kind: 'Action', onlyWhenSearching: true, label: `API responses: ${appSettings.showRaw ? 'on' : 'off'}`, hint: `Click to turn the raw API response boxes ${appSettings.showRaw ? 'off' : 'on'}`, keys: 'show hide toggle turn on off raw api responses json debug developer', run: () => { const on = !appSettings.showRaw; setSetting('showRaw', on); applyRawVisibility(); showToast(on ? 'API responses are shown' : 'API responses are hidden'); } },
       // switches: each runs the real checkbox of its setting, so it does exactly what the checkbox does
@@ -550,6 +551,7 @@
       { kind: 'Action', label: 'Video queue', hint: 'The levels whose videos play one after another', keys: 'video queue playlist play next videos', run: () => fx.openQueue() },
       { kind: 'Action', label: 'Pick a level', hint: 'Rolls a random level to play, using your filters', keys: 'pick a random level to play dice roll next what should i play', run: () => fx.openPicker() },
       { kind: 'Action', label: 'Points what-if', hint: 'Opens the calculator for points and rank after beating a level', keys: 'open the points what-if calculator rank points calculator if', run: () => fx.openWhatIf() },
+      { kind: 'Action', label: 'Personal list notes', hint: 'Opens the notes and day counters of the personal list', keys: 'personal list notes note day counter days add level', run: () => { showTab('personal'); fx.showNotes(true); } },
       { kind: 'Action', label: 'Personal list stats', hint: 'Shows charts and the yearly recap of the personal list', keys: 'show your personal list stats statistics charts recap', run: () => { showTab('personal'); fx.showStats(true); } },
       ...fx.statsTabs.filter(t => t[0] !== 'overview' && t[0] !== 'all').map(([id, name]) => ({ kind: 'Action', label: `Stats: ${name}`, hint: `Opens the ${name.toLowerCase()} tab of the personal list stats`, keys: `personal list stats statistics ${name.toLowerCase()} charts`, onlyWhenSearching: true, run: () => { showTab('personal'); fx.showStats(true, id); } })),
       { kind: 'Action', label: 'Google Drive sync', hint: 'Opens Sync now for the Google Drive folder', keys: 'sync with google drive now google drive sync', run: () => { showTab('settings'); setTimeout(() => { const b = $('#syncNowBtn'); if (b && !b.closest('[hidden]')) b.click(); else showToast('Choose a sync folder in Settings first'); }, 400); } },
@@ -616,7 +618,7 @@
       });
     } catch { /* settings not drawn */ }
     try { let ok = cap(25); (typeof submissionsData !== 'undefined' ? submissionsData : []).forEach(it => { const text = flat(it); if (norm(text).includes(q) && ok()) add('Submission', subLevelName(it) || 'A level', text, () => { showTab('submissions'); const id = subLevelId(it); if (id != null) jumpToSubmission(id); }, 32, `sub:${subKey(it)}`, `Opens this submission in Submissions${it && it.status ? ' · ' + String(it.status) : ''}`); }); } catch { /* none */ }
-    try { let ok = cap(25); personalList.forEach((e, i) => { const r = plResolve(e), text = `${r.name} ${flat(e)}`; if (norm(text).includes(q) && ok()) add('Personal', r.name || 'Level', text, () => { showTab('personal'); fx.showStats(false); setTimeout(() => plOpen(e), 150); }, 32, `pl:${i}`, `Opens this entry to edit · Personal list · ${plRunText(e)}`); }); } catch { /* none */ }
+    try { let ok = cap(25); personalList.forEach((e, i) => { const r = plResolve(e), text = `${r.name} ${flat(e)}`; if (norm(text).includes(q) && ok()) add('Personal', r.name || 'Level', text, () => { showTab('personal'); fx.showStats(false); if (fx.showNotes) fx.showNotes(false); setTimeout(() => plOpen(e), 150); }, 32, `pl:${i}`, `Opens this entry to edit · Personal list · ${plRunText(e)}`); }); } catch { /* none */ }
     try { let ok = cap(25); notifAll.forEach((n, i) => { const text = flat(n); if (norm(text).includes(q) && ok()) add('Notification', String(n.title || n.message || n.text || n.type || 'Notification').replace(/\s+/g, ' ').slice(0, 60), text, () => showTab('notifications'), 30, `n:${i}`, 'Opens the Notifications tab'); }); } catch { /* none */ }
     try { let ok = cap(25); state.favourites.forEach(f => { const text = flat(f); if (norm(text).includes(q) && ok()) add('Favourite', f.name || String(f.level_id), text, () => { fx.view = null; showTab('favourites'); renderFavourites(); }, 33, `fav:${f.level_id}`, 'Opens the Favourites tab'); }); } catch { /* none */ }
     try { let ok = cap(25); state.following.concat(followNotifs || []).forEach((f, i) => { const text = flat(f); if (norm(text).includes(q) && ok()) add('Followed', f.name || f.level_name || String(f.level_id), text, () => showTab('followed'), 28, `fo:${f.mode || ''}:${f.level_id != null ? f.level_id : i}`, 'Opens the Followed levels tab'); }); } catch { /* none */ }
@@ -964,6 +966,8 @@
       if (mine !== token || !m.overlay.isConnected) return;
       const inc = Object.keys(f.tags).filter(t => f.tags[t] === 'include'), exc = Object.keys(f.tags).filter(t => f.tags[t] === 'exclude');
       const sTerms = f.search && f.search.trim() ? searchTerms(f.search) : [];
+      const savedF = fx.filters.find(x => x.id === f.savedId), ex = savedF ? Pure.cleanExtra(savedF.extra) : null; // the saved filter's other filters (two-player, points, …) apply too
+      const exCtx = ex && Pure.extraCount(ex) ? { isFav: isFavourite, isFollow: isFollowing } : null;
       matches = levelsOf(f.mode).filter(l => {
         if (sTerms.length) { const tx = levelText(l); if (!sTerms.some(t => levelMatchesTerm(l, t, tx.hay, tx.name))) return false; }
         if (f.status !== '__all__' && levelStatusLabel(l) !== f.status) return false;
@@ -971,6 +975,7 @@
         if (f.posMax != null && (l.position == null || l.position > f.posMax)) return false;
         if (f.edelMin != null || f.edelMax != null) { const e = l.edel_enjoyment; if (e == null || (f.edelMin != null && e < f.edelMin) || (f.edelMax != null && e > f.edelMax)) return false; }
         if (inc.length || exc.length) { const tl = (l.tags || []).map(t => String(t).toLowerCase()); if (inc.some(t => !tl.includes(t)) || exc.some(t => tl.includes(t))) return false; }
+        if (exCtx && !Pure.levelExtraOk(l, ex, exCtx)) return false;
         if (beaten.has(String(l.level_id))) return false;
         return true;
       });
@@ -1139,7 +1144,7 @@
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  const STATS_TABS = [['all', 'All'], ['overview', 'Overview'], ['timeline', 'Timeline'], ['difficulty', 'Difficulty'], ['attempts', 'Attempts'], ['details', 'Details'], ['recap', 'Yearly recap']];
+  const STATS_TABS = [['all', 'All'], ['overview', 'Overview'], ['timeline', 'Timeline'], ['difficulty', 'Difficulty'], ['attempts', 'Attempts'], ['details', 'Details'], ['rank', 'Rank history'], ['recap', 'Yearly recap']];
   fx.statsTabs = STATS_TABS;
   const PALETTE = ['var(--accent)', '#60a5fa', '#4ade80', '#f472b6', '#a78bfa', '#facc15', '#2dd4bf', '#fb7185'];
   const sAvg = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
@@ -1472,6 +1477,22 @@
     box.appendChild(secOf('Completed more than once', multi.length ? bars(multi.slice(0, 10).map(x => ({ label: lvlLink(x), value: x.clears, tip: `${sName(x)} · click to copy` })), { fmt: (x) => `${x}×` }) : 'Every level here has one completion.'));
     return box;
   }
+  // for the Discord bot: the figures behind /stats, and the recap card's own export button pressed without showing the view
+  fx.botStats = async (mode, recap, year) => {
+    await loadPersonal(); await ensureLevels(mode);
+    const keep = [tabModes.personal, statsYear, statsMonth, recapYear];
+    tabModes.personal = mode; statsYear = 'all'; statsMonth = 'all'; recapYear = year || null;
+    try {
+      const d = statsData();
+      if (recap) { [...tabRecap(d, mode).querySelectorAll('button')].find(b => b.textContent === 'Export as card')?.click(); return null; }
+      const top = (list, f) => list.filter(x => x[f] != null).sort((a, b) => b[f] - a[f])[0];
+      const hard = top(d.all, 'tier'), most = top(d.all, 'attempts'), last = d.allDated.slice().sort((a, b) => b.date - a.date)[0];
+      const tiers = d.all.filter(x => x.tier != null);
+      return { completions: d.all.length, runs: d.runs.length, points: Math.round(sSum(d.all.map(x => x.points || 0)) * 10) / 10, attempts: sSum(d.all.map(x => x.attempts || 0)),
+        hardest: hard ? `${hard.r.name} (tier ${hard.r.tier})` : '', most: most ? `${most.r.name} (${most.attempts.toLocaleString('en-GB')})` : '', average: tiers.length ? Math.round(sAvg(tiers.map(x => x.tier)) * 100) / 100 : null,
+        latest: last ? last.r.name : '', latestAt: last ? last.date.getTime() : null, years: d.years };
+    } finally { [tabModes.personal, statsYear, statsMonth, recapYear] = keep; }
+  };
   function tabRecap(d, mode) {
     const box = el('div', 'fx-tabbody');
     if (!d.years.length) { box.appendChild(secOf('Yearly recap', 'None of your completions have a date yet.')); return box; }
@@ -1513,6 +1534,112 @@
     box.appendChild(sec);
     return box;
   }
+
+  // ==========================================================================
+  // Rank history: the leaderboard ranks of the signed-in player, saved once per list each time the app runs (store 'rank-history')
+  // ==========================================================================
+  let rankSamples = [], rankLoaded = false, rankLoading = null, rankOrder = 'TotalPoints', rankScope = 'global', rankSource = 'account', rankSourcePicked = false;
+  function loadRankSamples() {
+    if (rankLoaded) return Promise.resolve();
+    if (!rankLoading) rankLoading = window.aredl.getStore('rank-history').then(v => { rankSamples = Array.isArray(v) ? v.filter(x => x && (x.source === 'account' || x.source === 'personal')) : []; }).catch(() => { rankSamples = []; }).then(() => { rankLoaded = true; });
+    return rankLoading;
+  }
+  // Works out where a source's levels would rank for every sorting, over everyone and inside `country`: the same search the points what-if uses
+  // (a few leaderboard pages of 100 per board, kept for the run; every request is in the request log). null when the source has no levels.
+  async function computeRanks(mode, source, country) {
+    const base = await baseTotal(source, mode);
+    if (!base.n) return null;
+    const ranks = {}; let any = false;
+    for (const order of Pure.RANK_SORTINGS) {
+      const score = Pure.whatIfScore(order, { total: base.raw, raw: base.raw, count: base.n, best: base.best });
+      ranks[order] = { g: null, c: null };
+      for (const scope of ['g', 'c']) {
+        if (scope === 'c' && country == null) continue;
+        try { const r = await rankFor(score, { mode, order, country: scope === 'c' ? country : null }); if (r && Number.isFinite(r.rank) && r.rank >= 1) { ranks[order][scope] = Math.round(r.rank); any = true; } } catch { /* this one stays empty */ }
+      }
+    }
+    return any ? ranks : null;
+  }
+  let rankRunning = false;
+  // every run: for both lists, the signed-in account's completions and the personal list are ranked for every sorting, over everyone and in the player's country
+  fx.recordRank = async function recordRank() {
+    if (rankRunning) return; rankRunning = true;
+    const chip = (text) => { const draw = () => statusSet('rankhist', { icon: 'spin', text, sub: '' }); if (text) { lastBgStatus.set('rankhist', draw); draw(); } else { lastBgStatus.delete('rankhist'); statusSet('rankhist', null); } };
+    try {
+      await loadRankSamples(); await bothLevels(); try { await loadPersonal(); } catch { /* none */ }
+      let country = null; // the account's country: from its profile when the app knows the id, otherwise the last one saved
+      if (state.signedIn) { try { const pr = await window.aredl.getMyRank('classic'); country = pr ? toNumericCountry(pr.country) : null; } catch { /* no profile */ } }
+      if (country == null) { const last = rankSamples.slice().reverse().find(x => x && x.country != null); country = last ? last.country : null; }
+      chip('Saving rank history');
+      const at = new Date().toISOString(), made = [];
+      for (const mode of MODES) {
+        for (const source of ['account', 'personal']) {
+          if (source === 'account' && !state.signedIn) continue;
+          try { const ranks = await computeRanks(mode, source, country); if (ranks) made.push({ mode, source, at, country, ranks }); } catch { /* skip this one */ }
+        }
+      }
+      if (made.length) {
+        rankSamples = rankSamples.concat(made).slice(-4000);
+        try { await window.aredl.setStore('rank-history', rankSamples); } catch { /* the graph still has it for this run */ }
+        if (statsOn) renderStats();
+      }
+    } finally { chip(null); rankRunning = false; }
+  };
+  { const soon = () => setTimeout(() => fx.recordRank(), 4000); if (window.appBooted) soon(); else window.addEventListener('aredl:ready', soon, { once: true }); }
+
+  // a rank over time: the best rank (smallest number) is at the top; dots show each record and copy on click
+  function rankChart(series) {
+    const W = 1000, H = 250, L = 54, R = 14, T = 22, B = 44, w = W - L - R, h = H - T - B, n = series.length;
+    const sc = Pure.rankScale(series.map(p => p.rank)), t0 = series[0].at, span = Math.max(1, series[n - 1].at - t0);
+    const X = (t) => (n === 1 ? L + w / 2 : L + ((t - t0) / span) * w), Y = (v) => T + ((v - sc.min) / Math.max(1, sc.max - sc.min)) * h;
+    const dateText = (ms) => { const d = new Date(ms); return `${fmtD(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+    const short = span < 120 * 86400000, tick = (t) => { const d = new Date(t); return short ? `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}` : `${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+    const grid = sc.ticks.map(v => `<line class="fx-line-grid${v === sc.max ? ' base' : ''}" x1="${L}" y1="${Y(v).toFixed(1)}" x2="${W - R}" y2="${Y(v).toFixed(1)}"/><text x="${L - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end">${sFmt(v)}</text>`).join('');
+    const ticks = n === 1 ? [[t0, 'middle']] : Array.from({ length: 6 }, (_, i) => [t0 + (span * i) / 5, i === 0 ? 'start' : i === 5 ? 'end' : 'middle']);
+    const xt = ticks.map(([t, anchor]) => `<line class="fx-line-tick" x1="${X(t).toFixed(1)}" y1="${T + h}" x2="${X(t).toFixed(1)}" y2="${T + h + 5}"/><text x="${X(t).toFixed(1)}" y="${T + h + 20}" text-anchor="${anchor}">${escapeHtml(n === 1 ? fmtD(new Date(t)) : tick(t))}</text>`).join('');
+    const path = n > 1 ? `<path class="fx-line-path" d="M${series.map(p => `${X(p.at).toFixed(1)},${Y(p.rank).toFixed(1)}`).join(' L')}"/>` : '';
+    const wrap = el('div', 'fx-line fx-rank');
+    wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Leaderboard rank over time">${grid}${path}${xt}<text class="fx-line-title" x="${L}" y="12" text-anchor="start">Rank</text><text class="fx-line-title" x="${W - R}" y="${H - 4}" text-anchor="end">Date</text></svg>`;
+    const dots = el('div', 'fx-rank-dots'), shown = n <= 150 ? series : series.slice(-1); // a long history is drawn as the line alone, plus the latest record
+    shown.forEach(p => {
+      const d = el('span', 'fx-rank-dot'); d.style.left = `${(X(p.at) / W) * 100}%`; d.style.top = `${(Y(p.rank) / H) * 100}%`;
+      d.dataset.tip = `#${sFmt(p.rank)} · ${dateText(p.at)}`; dots.appendChild(copyMark(d, `#${p.rank} (${dateText(p.at)})`));
+    });
+    wrap.appendChild(dots);
+    return wrap;
+  }
+  function tabRank() {
+    const mode = tabModes.personal, box = el('div', 'fx-tabbody');
+    if (!rankLoaded) { loadRankSamples().then(() => { if (statsOn) renderStats(); }); box.appendChild(secOf('Rank history', 'Loading…')); return box; }
+    const inPeriod = (ms) => { if (statsYear === 'all' && statsMonth === 'all') return true; const t = new Date(ms); return (statsYear === 'all' || t.getFullYear() === Number(statsYear)) && (statsMonth === 'all' || t.getMonth() === Number(statsMonth)); };
+    if (!rankSourcePicked) { rankSourcePicked = true; if (!state.signedIn) rankSource = 'personal'; } // without an account there are no completions to rank
+    const mine = rankSamples.filter(x => x && (x.mode || 'classic') === mode);
+    const country = mine.slice().reverse().find(x => x.country != null), countryName_ = country ? (countryName(country.country) || '') : '';
+    const series = Pure.rankSeries(rankSamples, mode, rankSource, rankOrder, rankScope, inPeriod);
+    const sec = secOf('Rank history'), head = sec.firstChild, act = el('div', 'fx-stat-actions');
+    const pick = (label, opts, cur, set) => { const sel = el('select', 'fx-select'); sel.setAttribute('aria-label', label); opts.forEach(([v, t]) => { const o = el('option', null, t); o.value = v; sel.appendChild(o); }); sel.value = cur; sel.addEventListener('change', () => { set(sel.value); renderStats(); }); act.appendChild(sel); };
+    pick('Based on', Pure.RANK_SOURCES, rankSource, (v) => { rankSource = v; rankSourcePicked = true; });
+    pick('Sorting', Pure.LB_ORDERS, rankOrder, (v) => { rankOrder = v; });
+    pick('Country', [['global', 'Over everyone'], ['country', countryName_ ? `In ${countryName_}` : 'In my country']], rankScope, (v) => { rankScope = v; });
+    head.appendChild(act);
+    if (!series.length) {
+      sec.appendChild(el('div', 'fx-note small', mine.length
+        ? 'No ranks were saved for this source, sorting and country in this period.'
+        : `Nothing saved yet for the ${modeLabel(mode)} list. Each time the app runs, the rank of your completions and of your personal list is worked out against the leaderboard and saved here.`));
+      box.appendChild(sec); return box;
+    }
+    const first = series[0], last = series[series.length - 1], best = series.reduce((b, p) => (p.rank < b.rank ? p : b), series[0]);
+    const delta = first.rank - last.rank, when = (p) => fmtD(new Date(p.at));
+    sec.appendChild(tilesOf([
+      [`#${sFmt(last.rank)}`, 'Current rank', when(last)],
+      [`#${sFmt(best.rank)}`, 'Best rank', when(best)],
+      [series.length > 1 ? (delta === 0 ? 'No change' : `${delta > 0 ? '▲' : '▼'} ${sFmt(Math.abs(delta))}`) : '—', 'Change', series.length > 1 ? `since ${when(first)}` : 'needs two records'],
+      [sFmt(series.length), 'Records', `${when(first)} → ${when(last)}`],
+    ]));
+    sec.appendChild(rankChart(series));
+    if (series.length > 150) sec.appendChild(el('div', 'fx-note small', 'Dots are drawn for up to 150 records; the line shows all of them.'));
+    box.appendChild(sec); return box;
+  }
   function renderStats() {
     const box = $('#plStats'); if (!box) return;
     const keepScroll = box.closest('.tab') ? box.closest('.tab').scrollTop : 0;
@@ -1527,12 +1654,12 @@
       pick('Month', [['all', 'All months'], ...MONTHS.map((m, i) => [String(i), m])], statsMonth, (v) => { statsMonth = v === 'all' ? 'all' : Number(v); });
     }
     head.appendChild(act); box.appendChild(head);
-    if (!d.all.length && !d.runs.length) { box.appendChild(el('div', 'state', 'Nothing to chart yet: completed levels and runs in your personal list will show up here.')); return; }
+    if (!d.all.length && !d.runs.length && !rankSamples.length && rankLoaded) { box.appendChild(el('div', 'state', 'Nothing to chart yet: completed levels and runs in your personal list, and ranks saved when the app runs, will show up here.')); return; }
     const bar = el('div', 'fx-listbar fx-stat-tabs'); bar.setAttribute('role', 'tablist');
     STATS_TABS.forEach(([id, label]) => { const b = el('button', 'fx-listchip' + (statsTab === id ? ' on' : ''), label); b.type = 'button'; b.setAttribute('role', 'tab'); b.setAttribute('aria-selected', statsTab === id ? 'true' : 'false'); b.addEventListener('click', () => { statsTab = id; renderStats(); }); bar.appendChild(b); });
     box.appendChild(bar);
-    const builders = { overview: tabOverview, timeline: tabTimeline, difficulty: tabDifficulty, attempts: tabAttempts, details: tabDetails, recap: (x) => tabRecap(x, mode) };
-    if (!d.all.length && statsTab !== 'overview' && statsTab !== 'all') { box.appendChild(secOf('Nothing here yet', 'Completed levels in your personal list will show up here.')); return; }
+    const builders = { overview: tabOverview, timeline: tabTimeline, difficulty: tabDifficulty, attempts: tabAttempts, details: tabDetails, rank: tabRank, recap: (x) => tabRecap(x, mode) };
+    if (!d.all.length && statsTab !== 'overview' && statsTab !== 'all' && statsTab !== 'rank') { box.appendChild(secOf('Nothing here yet', 'Completed levels in your personal list will show up here.')); return; }
     builders.all = (x) => { // every tab one after the other, each under its heading
       const wrap = el('div', 'fx-tabbody fx-all');
       STATS_TABS.filter(t => t[0] !== 'all').forEach(([id, label]) => { wrap.appendChild(el('h3', 'fx-stat-heading', label)); wrap.appendChild(builders[id](x)); });
@@ -1554,6 +1681,7 @@
   fx.showStats = function showStats(on, tab) {
     if (tab && STATS_TABS.some(t => t[0] === tab)) statsTab = tab;
     statsOn = on !== false && (on === true || !statsOn);
+    if (statsOn && fx.showNotes) fx.showNotes(false); // the Notes page and the stats share the space of the list
     $('#tab-personal').classList.toggle('stats-mode', statsOn);
     $('#plStats').hidden = !statsOn;
     $('#plStatsBtn').classList.toggle('active', statsOn);
@@ -1561,7 +1689,156 @@
   };
   // keep the charts current when the list or its mode changes
   const baseRenderPersonal = renderPersonal;
-  renderPersonal = function () { baseRenderPersonal.apply(this, arguments); if (statsOn) renderStats(); }; // eslint-disable-line no-global-assign
+  renderPersonal = function () { baseRenderPersonal.apply(this, arguments); if (statsOn) renderStats(); fx.dtRefresh(); }; // eslint-disable-line no-global-assign
+
+  // ==========================================================================
+  // Death Tracker (Geode mod elohmrow.death_tracker): its deaths per percent for a level, read from the game's data folder (read only, no requests)
+  // ==========================================================================
+  let dtIds = new Set(), dtAt = 0, dtBusy = false;
+  fx.dtHas = (id) => id != null && dtIds.has(String(id)); // the skull buttons only exist for levels the mod has data for
+  // asks the main process which levels the mod has data for (at most every 20 s); the Personal list is drawn again when that changed
+  fx.dtRefresh = async function dtRefresh(force) {
+    if (dtBusy || (!force && Date.now() - dtAt < 20000)) return;
+    dtBusy = true; dtAt = Date.now();
+    try {
+      const st = await window.aredl.dtStatus(), next = new Set((st && st.levels) || []);
+      const changed = next.size !== dtIds.size || [...next].some(x => !dtIds.has(x));
+      dtIds = next;
+      if (changed) renderPersonal();
+    } catch { /* no mod, no skull */ } finally { dtBusy = false; }
+  };
+  setTimeout(() => fx.dtRefresh(true), 3000);
+  const dtWhen = (sec) => { if (!sec) return 'Before sessions were tracked'; const d = new Date(sec * 1000); return `${fmtD(d)} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const dtDur = (sec) => { const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), x = sec % 60; return h ? `${h}h ${m}m ${x}s` : m ? `${m}m ${x}s` : `${x}s`; };
+  const DT_CHEVRON = (dir) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${dir < 0 ? 'M12.5 4.5L7 10l5.5 5.5' : 'M7.5 4.5L13 10l-5.5 5.5'}"/></svg>`;
+  // The window: a bar with the one session picker on top, then the mod's lists (attempts, playtime, From 0, Runs, To 100, Best runs) next to a
+  // graph of the pass rate or the reach rate. The picker controls both. range: { from, to } when it was opened from a run: that run is marked.
+  // the hover text shows up to 4 decimals (trailing zeros dropped); the chips keep one
+  const dtPct4 = (v) => `${String(Number((v * 100).toFixed(4)))}%`;
+  const dtPct = (v) => `${(v * 100).toFixed(v >= 0.995 || v === 0 ? 0 : 1)}%`;
+  function dtGraph(agg, metric, source, range) {
+    const box = el('div', 'fx-dt-graph'), rates = Pure.deathRates(agg, source), pts = rates.points;
+    const key = metric === 'pass' ? 'pass' : 'reach', last = metric === 'pass' ? 99 : 100;
+    if (!rates.total) { box.appendChild(el('div', 'fx-dt-empty', 'Nothing recorded for this choice')); return box; }
+    const W = 700, H = 330, L = 50, R = 16, T = 18, B = 40, w = W - L - R, h = H - T - B;
+    const X = (p) => L + (p / 100) * w, Y = (v) => T + (1 - v) * h;
+    let grid = ''; [0, 0.25, 0.5, 0.75, 1].forEach(v => { grid += `<line class="fx-dt-gl${v === 0 ? ' base' : ''}" x1="${L}" y1="${Y(v).toFixed(1)}" x2="${W - R}" y2="${Y(v).toFixed(1)}"/><text x="${L - 8}" y="${(Y(v) + 4).toFixed(1)}" text-anchor="end">${Math.round(v * 100)}%</text>`; });
+    [0, 25, 50, 75, 100].forEach(p => { grid += `<text x="${X(p).toFixed(1)}" y="${H - 14}" text-anchor="${p === 0 ? 'start' : p === 100 ? 'end' : 'middle'}">${p}%</text>`; });
+    let d = '', area = '', run = [];
+    const flush = () => { if (run.length > 1) { d += `M${run.map(q => `${X(q.p).toFixed(1)},${Y(q[key]).toFixed(1)}`).join(' L')} `; area += `M${X(run[0].p).toFixed(1)},${Y(0)} L${run.map(q => `${X(q.p).toFixed(1)},${Y(q[key]).toFixed(1)}`).join(' L')} L${X(run[run.length - 1].p).toFixed(1)},${Y(0)} Z `; } run = []; };
+    pts.forEach(q => { if (q.p <= last && q[key] != null) run.push(q); else flush(); }); flush();
+    let mark = ''; if (range) mark = `<rect class="fx-dt-range" x="${X(range.from).toFixed(1)}" y="${T}" width="${Math.max(3, X(range.to + 1) - X(range.from)).toFixed(1)}" height="${h}"/>`;
+    const wrap = el('div', 'fx-dt-chart');
+    wrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${metric === 'pass' ? 'Pass rate' : 'Reach rate'} per percent">${mark}${grid}<path class="fx-dt-area" d="${area}"/><path class="fx-dt-line" d="${d}"/></svg>`;
+    const guide = el('div', 'fx-dt-guide'), dot = el('div', 'fx-dt-dot'), tip = el('div', 'fx-dt-tip');
+    wrap.append(guide, dot, tip);
+    const hit = el('div', 'fx-dt-hit'); wrap.appendChild(hit);
+    hit.addEventListener('mousemove', (e) => {
+      const r = hit.getBoundingClientRect(), fx_ = (e.clientX - r.left) / r.width;
+      const p = Math.max(0, Math.min(last, Math.round(fx_ * 100))), q = pts[p];
+      if (!q || q[key] == null) { guide.style.opacity = dot.style.opacity = tip.style.opacity = 0; return; }
+      const left = ((X(p) / W) * 100).toFixed(2) + '%', top = ((Y(q[key]) / H) * 100).toFixed(2) + '%';
+      guide.style.left = left; dot.style.left = left; dot.style.top = top; guide.style.opacity = dot.style.opacity = tip.style.opacity = 1;
+      tip.style.left = left; tip.style.top = top; tip.classList.toggle('flip', p > 62);
+      tip.replaceChildren(el('b', null, `${p}%`), el('span', null, metric === 'pass'
+        ? `${dtPct4(q.pass)} got past it · ${sFmt(q.reached - q.died)} of ${sFmt(q.reached)}`
+        : `${dtPct4(q.reach)} got this far · ${sFmt(q.reached)} of ${sFmt(q.started)}`));
+    });
+    hit.addEventListener('mouseleave', () => { guide.style.opacity = dot.style.opacity = tip.style.opacity = 0; });
+    box.appendChild(wrap);
+    // what the graph says in a few chips: the hardest parts (pass), or where half / a quarter / a tenth of the attempts end (reach)
+    const chips = el('div', 'fx-dt-chips');
+    if (metric === 'pass') {
+      pts.filter(q => q.pass != null && q.reached >= 10).sort((x, y) => x.pass - y.pass || y.reached - x.reached).slice(0, 6)
+        .forEach(q => chips.appendChild(copyMark(el('span', 'fx-chip static', `${q.p}% · ${dtPct(q.pass)}`), `${q.p}% (${dtPct(q.pass)} pass rate, ${q.died} of ${q.reached} died)`)));
+      if (chips.childNodes.length) box.append(el('div', 'fx-dt-label', 'Hardest parts (lowest pass rate)'), chips);
+    } else {
+      [[0.5, 50], [0.25, 75], [0.1, 90]].forEach(([lim, out]) => { const q = pts.find(x => x.reach != null && x.reach < lim); if (q) chips.appendChild(el('span', 'fx-chip static', `${out}% are out by ${Math.max(0, q.p - 1)}%`)); });
+      if (chips.childNodes.length) box.append(el('div', 'fx-dt-label', 'How far attempts get'), chips);
+    }
+    box.appendChild(el('div', 'fx-note small', metric === 'pass'
+      ? 'Pass rate: of the attempts that reached a percent, how many got past it. Low points are the hard parts.'
+      : 'Reach rate: of the attempts that started at or before a percent, how many got at least that far.'));
+    return box;
+  }
+  fx.openDeathTracker = async function openDeathTracker(id, range) {
+    const m = openModal({ title: 'Death tracker', wide: true });
+    m.overlay.querySelector('.fx-modal').classList.add('dt');
+    m.body.appendChild(el('div', 'fx-note', 'Loading…'));
+    let d = null;
+    try { d = await window.aredl.dtLevel(String(id)); } catch { /* none */ }
+    if (!m.overlay.isConnected) return;
+    if (!d) { m.body.replaceChildren(el('div', 'fx-note', 'No Death Tracker data was found for this level.')); return; }
+    const sessions = d.sessions.slice().reverse(); // newest first: 1/13 is the latest, like in the game
+    let pick = -1;                                  // -1 = all sessions together
+    let runsOpen = !!range, metric = 'pass', source = 'f0';
+    const open = { f0: true, to100: true, best: true };
+    const root = el('div', 'fx-dt'), bar = el('div', 'fx-dt-bar'), view = el('div', 'fx-dt-main');
+    root.append(bar, view);
+    m.body.replaceChildren(root);
+
+    const step = (dir) => { const n = sessions.length + 1; pick = ((pick + 1 + dir + n) % n) - 1; draw(); }; // All, 1/n … n/n, All …
+    const card = (title, key, body) => {
+      const c = el('div', 'fx-stat-sec fx-dt-card'), h = el('button', 'fx-dt-cardhead'); h.type = 'button';
+      const isOpen = key === 'runs' ? runsOpen : key ? open[key] !== false : true;
+      h.append(el('span', 'fx-dt-caret', key ? (isOpen ? '▾' : '▸') : ''), el('span', null, title));
+      if (key) { h.setAttribute('aria-expanded', String(isOpen)); h.addEventListener('click', () => { if (key === 'runs') runsOpen = !runsOpen; else open[key] = !isOpen; draw(); }); } else h.classList.add('static');
+      c.appendChild(h); if (isOpen) c.appendChild(body); return c;
+    };
+    const rowsOf = (items, empty) => {
+      const box = el('div', 'fx-dt-list'), top = Math.max(1, ...items.map(i => i[1]));
+      if (!items.length) box.appendChild(el('div', 'fx-dt-empty', empty || 'Nothing recorded'));
+      items.forEach(([label, n, cls]) => { const r = el('div', 'fx-dt-row' + (cls ? ` ${cls}` : '')); r.style.setProperty('--w', `${Math.max(3, (n / top) * 100).toFixed(1)}%`); r.append(el('span', 'fx-dt-pct', label), el('span', 'fx-dt-x', sFmt(n))); box.appendChild(r); });
+      return box;
+    };
+    const kv = (rows) => { const b = el('div', 'fx-dt-kv'); rows.forEach(([k, v]) => { const r = el('div'); r.append(el('span', null, k), el('b', null, v)); b.appendChild(r); }); return b; };
+    const seg = (items, cur, set) => { const g = el('div', 'fx-dt-seg'); items.forEach(([v, t]) => { const b = el('button', 'fx-listchip' + (cur === v ? ' on' : ''), t); b.type = 'button'; b.addEventListener('click', () => { set(v); draw(); }); g.appendChild(b); }); return g; };
+
+    function draw() {
+      const ses = pick >= 0 ? sessions[pick] : null, agg = ses ? ses.agg : d.general, nb = new Set(agg.newBests);
+      // the bar: level on the left, the session picker in the middle (controls the lists and the graph), what is shown on the right
+      bar.replaceChildren();
+      const who = el('div', 'fx-dt-who'); who.append(el('b', null, d.name || `Level ${id}`), el('span', 'tag', `ID ${id}`));
+      if (range) who.appendChild(el('span', 'tag', `Run ${range.from}–${range.to}%`));
+      const prev = el('button', 'fx-x fx-dt-step'); prev.type = 'button'; prev.innerHTML = DT_CHEVRON(-1); prev.setAttribute('aria-label', 'Previous session'); prev.addEventListener('click', () => step(-1));
+      const next = el('button', 'fx-x fx-dt-step'); next.type = 'button'; next.innerHTML = DT_CHEVRON(1); next.setAttribute('aria-label', 'Next session'); next.addEventListener('click', () => step(1));
+      const mid = el('div', 'fx-dt-pickmid');
+      mid.append(el('b', null, ses ? `${pick + 1}/${sessions.length}` : 'All'), el('span', 'dim', ses ? dtWhen(ses.start || ses.last) : (sessions.length ? `${sessions.length} ${sessions.length === 1 ? 'session' : 'sessions'} together` : 'No sessions')));
+      const pill = el('div', 'fx-dt-pill'); pill.append(prev, mid, next);
+      if (!sessions.length) { prev.disabled = true; next.disabled = true; }
+      const meta = el('div', 'fx-dt-meta'); meta.append(el('b', null, sFmt(agg.total)), el('span', 'dim', 'attempts counted'));
+      bar.append(who, pill, meta);
+
+      // left: the mod's lists
+      const left = el('div', 'fx-dt-lists'), colA = el('div', 'fx-dt-col'), colB = el('div', 'fx-dt-col');
+      left.append(colA, colB);
+      const pt = agg.playtime, sum = (o) => o.f0 + o.runs;
+      colA.appendChild(card(ses ? 'Session attempts' : 'Attempts', null, ses ? kv([['attempts', sFmt(agg.total)]]) : kv([['gd', sFmt(d.attempts)], ['death tracker', sFmt(agg.total)]])));
+      colB.appendChild(card(ses ? 'Session playtime' : 'Playtime', null, kv([['Overall', dtDur(sum(pt.general))], ['From 0', dtDur(pt.general.f0)], ['Runs', dtDur(pt.general.runs)], ['Paused time', dtDur(sum(pt.paused))], ['Dead time', dtDur(sum(pt.dead))]])));
+      const f0 = Object.entries(agg.f0).map(([p, n]) => [Number(p), n]).sort((x, y) => x[0] - y[0]);
+      colA.appendChild(card('From 0', 'f0', rowsOf(f0.map(([p, n]) => [`${p}%`, n, nb.has(p) ? 'nb' : '']), 'No deaths from 0')));
+      const label = (a, b) => (a === 0 && b === 100 ? '100%' : `${a}-${b}%`);   // a run from 0 to the end is "100%", like in the mod
+      const runRows = agg.runs.map(([a, b, n], i) => [label(a, b), n, (i && agg.runs[i - 1][0] !== a ? 'gap ' : '') + (range && a === range.from && b === range.to ? 'hit' : '')]);
+      colB.appendChild(card('Runs', 'runs', rowsOf(runRows, 'No runs recorded')));
+      colA.appendChild(card('To 100', 'to100', rowsOf(agg.runs.filter(([, b]) => b === 100).map(([a, b, n]) => [label(a, b), n, '']), 'No runs to 100%')));
+      const bestBy = new Map(); agg.runs.forEach(([a, b, n]) => { const cur = bestBy.get(a); if (!cur || b > cur[0]) bestBy.set(a, [b, n]); });
+      colB.appendChild(card('Best runs', 'best', rowsOf([...bestBy.entries()].sort((x, y) => x[0] - y[0]).map(([a, [b, n]]) => [label(a, b), n, '']), 'No runs recorded')));
+
+      // right: the graph
+      const right = el('div', 'fx-stat-sec fx-dt-gpanel');
+      const gh = el('div', 'fx-dt-gtitle'); gh.appendChild(el('b', null, 'Graph'));
+      const ctl = el('div', 'fx-dt-gctl');
+      ctl.append(seg([['pass', 'Pass rate'], ['reach', 'Reach rate']], metric, (v) => { metric = v; }), seg([['f0', 'From 0'], ['runs', 'Runs'], ['both', 'Both']], source, (v) => { source = v; }));
+      right.append(gh, ctl, dtGraph(agg, metric, source, range));
+      view.replaceChildren(left, right);
+      if (range) {
+        const exact = agg.runs.find(([a, b]) => a === range.from && b === range.to);
+        right.appendChild(el('div', 'fx-note small', exact ? `This run (${range.from}–${range.to}%) was recorded ×${sFmt(exact[2])} by the mod${ses ? ' in this session' : ''}; its range is shaded in the graph.` : `The mod has no run of exactly ${range.from}–${range.to}%${ses ? ' in this session' : ''}; its range is shaded in the graph.`));
+        const hit = view.querySelector('.fx-dt-row.hit'); if (hit) hit.scrollIntoView({ block: 'nearest' });
+      }
+    }
+    draw();
+  };
 
   // ==========================================================================
   // Saved filters (+ the EDEL range filter they can use)
@@ -1577,9 +1854,26 @@
     const apply = () => { state.edelMin = num($('#edelMin').value); state.edelMax = num($('#edelMax').value); updateTagFilterCount(); applyFilters(); };
     $('#edelMin').addEventListener('input', apply); $('#edelMax').addEventListener('input', apply);
   }
+  // The other filters under the tag button (position, list points, GDDL tier, EDEL rating, two-player, raw footage, favourited, followed)
+  const XNUM = { posMin: '#xPosMin', posMax: '#xPosMax', pointsMin: '#xPointsMin', pointsMax: '#xPointsMax', gddlMin: '#xGddlMin', gddlMax: '#xGddlMax' };
+  const XSEL = { edel: '#xEdel', twoPlayer: '#xTwoPlayer', raw: '#xRaw', fav: '#xFav', follow: '#xFollow' };
+  fx.syncExtraInputs = function () {
+    for (const k of Object.keys(XNUM)) { const i = $(XNUM[k]); if (i) i.value = state.extra[k] ?? ''; }
+    for (const k of Object.keys(XSEL)) { const i = $(XSEL[k]); if (i) i.value = state.extra[k]; }
+  };
+  function wireExtraInputs() {
+    const apply = () => {
+      const o = {};
+      for (const k of Object.keys(XNUM)) o[k] = $(XNUM[k]).value;
+      for (const k of Object.keys(XSEL)) o[k] = $(XSEL[k]).value;
+      state.extra = Pure.cleanExtra(o); updateTagFilterCount(); applyFilters();
+    };
+    for (const k of Object.keys(XNUM)) $(XNUM[k]).addEventListener('input', apply);
+    for (const k of Object.keys(XSEL)) $(XSEL[k]).addEventListener('change', apply);
+  }
   const currentFilter = () => ({
     mode: tabModes.list, search: $('#search').value, status: $('#statusFilter').value, completedOnly: $('#completedOnly').checked,
-    tags: { ...state.tagFilters }, edelMin: state.edelMin ?? null, edelMax: state.edelMax ?? null, sort: $('#sortBy').value,
+    tags: { ...state.tagFilters }, edelMin: state.edelMin ?? null, edelMax: state.edelMax ?? null, extra: { ...state.extra }, sort: $('#sortBy').value,
   });
   fx.applySavedFilter = async function (f) {
     showTab('list');
@@ -1587,9 +1881,9 @@
     $('#search').value = f.search || ''; updateSearchClearBtn();
     if ([...$('#statusFilter').options].some(o => o.value === f.status)) $('#statusFilter').value = f.status; else $('#statusFilter').value = '__all__';
     $('#completedOnly').checked = !!f.completedOnly && state.signedIn;
-    state.tagFilters = { ...f.tags }; state.edelMin = f.edelMin ?? null; state.edelMax = f.edelMax ?? null;
+    state.tagFilters = { ...f.tags }; state.edelMin = f.edelMin ?? null; state.edelMax = f.edelMax ?? null; state.extra = Pure.cleanExtra(f.extra);
     if ([...$('#sortBy').options].some(o => o.value === f.sort)) $('#sortBy').value = f.sort;
-    fx.syncEdelInputs(); renderTagFilterPanel(); updateTagFilterCount(); applyFilters();
+    fx.syncExtraInputs(); fx.syncEdelInputs(); renderTagFilterPanel(); updateTagFilterCount(); applyFilters();
     showToast(`Filter “${f.name}” applied`);
   };
   async function saveCurrentFilter() {
@@ -1607,7 +1901,7 @@
       if (!fx.filters.length) { m.body.appendChild(el('div', 'fx-note', 'No saved filters yet.')); return; }
       fx.filters.forEach(f => {
         const row = el('div', 'fx-manage-row');
-        const info = el('div', 'fx-manage-info'); info.append(el('strong', null, f.name), el('small', null, `${modeLabel(f.mode)}${f.search ? ' · “' + f.search + '”' : ''}${f.edelMin != null || f.edelMax != null ? ` · EDEL ${f.edelMin ?? 0}–${f.edelMax ?? 100}` : ''}${Object.keys(f.tags).length ? ' · ' + plural(Object.keys(f.tags).length, 'tag') : ''}`));
+        const info = el('div', 'fx-manage-info'); info.append(el('strong', null, f.name), el('small', null, `${modeLabel(f.mode)}${f.search ? ' · “' + f.search + '”' : ''}${f.edelMin != null || f.edelMax != null ? ` · EDEL ${f.edelMin ?? 0}–${f.edelMax ?? 100}` : ''}${Object.keys(f.tags).length ? ' · ' + plural(Object.keys(f.tags).length, 'tag') : ''}${Pure.extraCount(f.extra) ? ' · ' + plural(Pure.extraCount(f.extra), 'more filter') : ''}`));
         const use = el('button', 'btn small-btn', 'Apply'); use.addEventListener('click', () => { m.close(); fx.applySavedFilter(f); });
         const ren = el('button', 'btn btn-ghost small-btn', 'Rename'); ren.addEventListener('click', async () => { const n = await askName({ title: 'Rename filter', label: 'New name', value: f.name, ok: 'Rename' }); if (n) { f.name = n; await saveFilters(); manageFilters(); } else manageFilters(); });
         const del = el('button', 'btn btn-ghost small-btn', 'Delete'); del.addEventListener('click', async () => { fx.filters = fx.filters.filter(x => x !== f); await saveFilters(); draw(); });
@@ -1665,6 +1959,10 @@
       card.addEventListener('click', () => fx.openListCard(shown));
       (active ? bar.querySelector('.fx-listtools') : bar).appendChild(card);
     }
+  };
+  fx.newList = async function (name, level) {
+    const list = { id: uid(), name, items: [levelRec(level)], createdAt: new Date().toISOString() };
+    fx.lists = [...fx.lists, list]; await saveLists(); renderFavourites();
   };
   fx.openList = function (id) { fx.view = id; showTab('favourites'); renderFavourites(); };
   fx.createList = async function (first) {
@@ -2617,7 +2915,7 @@
     $('#plStatsBtn').addEventListener('click', () => fx.showStats());
     $('#plWhatIfBtn').addEventListener('click', () => fx.openWhatIf());
     $('#lbWhatIfBtn').addEventListener('click', () => fx.openWhatIf(lbState.board === 'players' ? { mode: tabModes.leaderboard, order: lbState.order, country: lbState.country } : { mode: tabModes.leaderboard })); // (the sorting and country the leaderboard shows)
-    wireEdelInputs(); wireSongSettings(); wireGdFolder(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
+    wireEdelInputs(); wireExtraInputs(); wireSongSettings(); wireGdFolder(); wireLevelData(); wireSync(); wirePaletteKey(); wireGlobalKey();
     await refreshSongCache(); rerenderSongViews();
     fx.renderListBar();
   }

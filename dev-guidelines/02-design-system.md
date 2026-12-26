@@ -122,7 +122,7 @@ A theme is an entry in `THEMES` (`app.js`) with the colours in the token table; 
 
 ## Personal list stats
 
-`fx.showStats(on, tab)` (`features.js`) opens the Stats view of the Personal list. Its tabs are `.fx-listchip` pills (`STATS_TABS`: All, Overview, Timeline, Difficulty, Attempts, Details, Yearly recap); All stacks every tab under a `.fx-stat-heading`. Two dropdowns in `.fx-stats-head` (Year, Month) limit the charts to a year, a month of a year, or a month across all years; `periodSeries()` picks per year, per month or per day to suit.
+`fx.showStats(on, tab)` (`features.js`) opens the Stats view of the Personal list. Its tabs are `.fx-listchip` pills (`STATS_TABS`: All, Overview, Timeline, Difficulty, Attempts, Details, Rank history, Yearly recap); All stacks every tab under a `.fx-stat-heading`. Two dropdowns in `.fx-stats-head` (Year, Month) limit the charts to a year, a month of a year, or a month across all years; `periodSeries()` picks per year, per month or per day to suit.
 
 Pick the chart by the data: **`columns`** for values in order along a scale (years, months, tiers, ranges: numbers on the side, names at the bottom, dashed guide lines across, a small grey stub for an empty place, columns capped at 64px wide); **`lineChart`** for something that builds up over time; **`donut`** for parts of a whole (physics, video sites); **`bars`** only for rankings of named things and progress rows; **`table`** when several numbers belong to one row. Other blocks: `tilesOf` (`.fx-tiles`), `secOf` (`.fx-stat-sec`), `kvList` (`.fx-recap`), `grid2`. A click on a column opens its detail (a brace pointing at the column and the levels it is made of: give each chart item `rows` and the chart `info(x)` / `rank(x)`). Level names are `lvlLink(x)` (an `a[data-jump]`, so they open the level and get the hover preview); numbers, rows and columns are `copyMark`ed and copy on click (`.fx-copy`). Everything is worked out from `plEntries()` / `plResolve()` in `statsData()`; nothing is requested. A new chart is a new `secOf` in a tab function; a new tab is an entry in `STATS_TABS` plus a builder in `renderStats` (its palette entry comes from `fx.statsTabs`).
 
@@ -173,3 +173,11 @@ The level panel’s own transitions (text fades, glides, tag and divider moves) 
 - A button that cannot be used right now is `disabled`: **`.btn:disabled` greys it out** (opacity, no colour, `not-allowed`, no hover tint) and it cannot be clicked. Its `data-tip` says why. Never rely on `disabled` alone looking different: the global rule is what does it, so a new kind of button must be a `.btn` (or add the same look).
 - A button that works in the background and stays disabled until it is done shows a **loading wheel** (`.wheel`): `watchBusyButtons` in `app.js` puts one inside any `button.btn` that is disabled and says “…” at the end of its label (“Loading…”, “Downloading…”), or is marked `data-busy="1"` or `data-wheel="1"` (the last one for a button that is not disabled, like the Listen icon while it downloads). The wheel needs no markup; icon buttons (`.nong-icon`) hide their icon while it shows.
 - The wheel beside a level's name (`#detailWheel`, `.title-wheel`, right of the name and its buttons) shows while the level's data is asked for again (`refreshLevelInBackground`). It always takes its space (`visibility`), so nothing moves when it shows.
+
+## Keyboard and screen readers
+
+- Everything that can be clicked can also be reached and used with the keyboard: real `<button>` / `<a>` elements, or an element with `role`, `tabindex="0"` and Enter/Space handling.
+- A button that is only an icon has a `data-tip` and an `aria-label`.
+- `Esc` closes the topmost popup, menu or modal and returns focus to what opened it.
+- Focus is visible on every control (the existing focus styles; do not remove outlines).
+- Keyboard shortcuts use `Ctrl` on Windows and `Cmd` on Mac (`CommandOrControl`) and do not take over typing in a text box.

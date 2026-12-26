@@ -7,82 +7,55 @@ color-coded changelog.
 
 Not affiliated with aredl.net or RobTop Games.
 
-## Why this is source code, not a ready-made .exe
+## Building
 
-I built and tested this in a sandboxed Linux environment with no Windows
-machine to actually run/verify a `.exe` on, and cross-compiling a working
-Windows executable from Linux without Wine is fragile. `electron-builder`
-(used below) is the standard, well-tested tool for producing a real Windows
-`.exe` — it just needs to run on a Windows machine, or on a Windows CI runner.
-Both options below get you a real, working `.exe` in a couple of minutes.
+The project is source code; `electron-builder` produces the installers. A Windows build needs a Windows computer (or the
+Windows runner on GitHub), and a Mac build needs a Mac (or the macOS runner on GitHub).
 
-## Option A — build it yourself (fastest, ~2 minutes)
+### Build it locally
 
-1. Install [Node.js LTS](https://nodejs.org) if you don't have it.
+1. Install [Node.js LTS](https://nodejs.org).
 2. Open a terminal in this folder.
 3. `npm install`
-4. Try it first without building: `npm start`
-5. Build the real portable `.exe`: `npm run dist`
-   → `dist/AREDL-Desktop-portable.exe`. Double-click it — no installer, no
-   admin rights needed.
+4. To run it without building: `npm start`
+5. `npm run dist` builds for the computer it runs on: on Windows the Setup installer and the portable `.exe` in `dist/`;
+   on a Mac the `.dmg` and `.zip` in `dist/`.
 
-## Option B — build via GitHub Actions (no local Node install needed)
+### Build on GitHub
 
-1. Push this folder to a new GitHub repo.
-2. The included `.github/workflows/build.yml` builds the `.exe` on a real
-   Windows runner automatically on every push.
-3. Grab the finished `.exe` from the workflow run's **Artifacts** section.
+1. Push this folder to a GitHub repository.
+2. `.github/workflows/build.yml` builds the Windows `.exe` on every push; the finished file is under the workflow run's **Artifacts**.
+3. Pushing a version tag also publishes a release (see “Automatic updates” and “Mac version” below).
 
 ## Signing in / API key
 
-Settings → paste your AREDL API key → Sign in. The key is verified against
-`/v2/api/users/@me` and then stored encrypted via your OS's credential store
-(Electron's `safeStorage` — Windows: DPAPI, macOS: Keychain, Linux: Secret
-Service). It's never sent anywhere except `api.aredl.net`.
+Settings → paste an AREDL API key → Sign in. The key is checked against the notifications endpoint
+(`/v2/api/users/@me/notifications`) and then stored encrypted with the operating system’s credential store (Electron’s
+`safeStorage`: Windows DPAPI, macOS Keychain, Linux Secret Service). It is only ever sent to `api.aredl.net`, and it is never
+part of an export or a sync.
 
-## About the API endpoints — please read
+## API endpoints
 
-Only two endpoints were independently verified while building this:
-
-- `GET /v2/api/aredl/levels/` — **confirmed**, this is the whole list.
-- `GET /v2/api/users/@me/notifications` — **confirmed to exist** (returns 401
-  without a valid key, which is expected).
-
-The following were **inferred by pattern**, not verified, because AREDL
-doesn't currently publish a full public schema at `/v2/docs` that I could
-read from here:
-
-- `GET /v2/api/users/@me` — used for sign-in verification, your profile, and
-  finding your completed levels.
-- `GET /v2/api/{aredl|arepl}/profile/user/{id}` — used for profiles and the
-  "look up a publisher" feature.
-- `GET /v2/api/aredl/changelog/` — used for the Changelog tab.
-
-If any of these are wrong, everything else in the app still works — just
-open `main.js`, find the `ENDPOINTS` object near the top, and fix the one
-path. The UI surfaces the raw HTTP error and, for profile/changelog, a direct
-link to `https://api.aredl.net/v2/docs` so you can look up the correct path.
-
-The "completed levels" feature also guesses which field on your profile
-response is the list of completed levels (it looks for the first array of
-objects containing a `level_id`-like key). If that guess is wrong, the
-Profile tab still shows the full raw JSON response so you can see the real
-field name and adjust `extractCompletedIds()` in `renderer/app.js`.
+Every endpoint the app uses is listed in the `ENDPOINTS` object near the top of `main.js` (the list, a level and its
+creators, history, records and packs, submissions and their queue, the changelog, profiles, the leaderboard and countries, pack
+tiers, and the notifications feed). `/v2/api/users/@me` does not exist and is not used. The API’s `points` values are ten
+times the points the AREDL site shows, so the app divides them by 10 when it displays them. Every view that loads API data
+has a raw-response box, so a field mapping can be checked against the real response. The API documentation is at
+`https://api.aredl.net/v2/docs`.
 
 ## Changelog colors
 
-Per your spec — background colors keyed by `action`:
+Changelog rows are colour-coded by `action`. The colours are in `ACTION_COLORS` in `renderer/app.js`.
 
-| Action    | Color            |
-|-----------|------------------|
-| Placed    | Blue *(not specified in your message — I picked this since "Placed" wasn't given a color but is one of the real action types)* |
-| Raised    | Green            |
-| Lowered   | Light red        |
-| Swapped   | Orange           |
-| Pending   | Yellow           |
-| Removed   | Dark red *(you described this color, but it wasn't in your action-type list — included anyway in case the API returns it)* |
-
-Edit `ACTION_COLORS` in `renderer/app.js` to change any of these.
+| Action | Colour |
+|---|---|
+| Placed | Blue |
+| Raised | Green |
+| Lowered | Light red |
+| Swapped | Orange |
+| Pending | Yellow |
+| Removed | Dark red |
+| Moved to legacy | Dark orange |
 
 ## Project structure
 

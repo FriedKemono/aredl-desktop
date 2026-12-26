@@ -368,15 +368,19 @@ window.addEventListener('keydown', (e) => {
   }
 });
 // Mac: a two-finger swipe on the trackpad goes back (fingers to the right) or forward (fingers to the left), like Chrome. A swipe arrives as a stream of
-// wheel events (and a tail of them while it coasts), so one gesture is the events with no pause of SWIPE_GAP ms between them: it goes back / forward once
-// when the fingers have moved SWIPE_DISTANCE px, and nothing more happens until the next gesture. It is left alone when it starts over a text box or over
-// something that scrolls sideways, when it is mostly vertical, and while a window (a dialog) is open.
+// wheel events (and a tail of them while it coasts), so one gesture is the events with no pause of SWIPE_GAP ms between them. It goes back / forward once,
+// as soon as the fingers have moved SWIPE_DISTANCE px sideways and clearly more sideways than up or down; nothing more happens until the next gesture.
+// A swipe that is moving something sideways (a list or a strip that can still scroll that way), that starts in a text box, or that happens while a window
+// (a dialog) is open is left alone. The first events of a swipe often drift up or down a little, so only the total movement decides, never one event.
 if (window.aredl.platform === 'darwin') {
-  const SWIPE_DISTANCE = 120, SWIPE_GAP = 160;
+  const SWIPE_DISTANCE = 80, SWIPE_GAP = 160;
   let swipe = null;
-  const scrollsSideways = (node) => {
-    for (let n = node; n && n !== document.documentElement; n = n.parentElement) {
-      if (n.scrollWidth > n.clientWidth + 1) { const ox = getComputedStyle(n).overflowX; if (ox === 'auto' || ox === 'scroll') return true; }
+  const canScrollSideways = (node, dx) => { // is there something under the fingers that this sideways movement still scrolls?
+    for (let n = node; n && n.nodeType === 1; n = n.parentElement) {
+      if (n.scrollWidth <= n.clientWidth + 1) continue;
+      const ox = getComputedStyle(n).overflowX;
+      if (ox !== 'auto' && ox !== 'scroll') continue;
+      if (dx < 0 ? n.scrollLeft > 0 : n.scrollLeft + n.clientWidth < n.scrollWidth - 1) return true;
     }
     return false;
   };
@@ -384,15 +388,15 @@ if (window.aredl.platform === 'darwin') {
     if (e.ctrlKey || e.metaKey) return; // a pinch or a zoom
     if (!swipe || e.timeStamp - swipe.last > SWIPE_GAP) {
       const t = e.target, typing = t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.isContentEditable);
-      const dialog = document.querySelector('.fx-overlay, .modal-backdrop:not([hidden])');
-      swipe = { sum: 0, done: false, last: e.timeStamp, blocked: !!(typing || dialog || Math.abs(e.deltaY) > Math.abs(e.deltaX) || scrollsSideways(t)) };
+      swipe = { x: 0, y: 0, done: false, last: e.timeStamp, blocked: !!(typing || document.querySelector('.fx-overlay, .modal-backdrop:not([hidden])')) };
     }
     swipe.last = e.timeStamp;
     if (swipe.blocked || swipe.done) return;
-    if (Math.abs(e.deltaY) > Math.abs(e.deltaX) * 1.5) { swipe.blocked = true; return; } // it turned into a vertical scroll
-    swipe.sum += e.webkitDirectionInvertedFromDevice === false ? e.deltaX : -e.deltaX; // > 0: the fingers move right (with "natural" scrolling the wheel is the other way round)
-    if (Math.abs(swipe.sum) >= SWIPE_DISTANCE) { swipe.done = true; navCommand(swipe.sum > 0 ? 'back' : 'forward'); }
-  }, { passive: true });
+    if (e.deltaX && canScrollSideways(e.target, e.deltaX)) { swipe.blocked = true; return; } // it is scrolling something: not a page swipe
+    swipe.x += e.webkitDirectionInvertedFromDevice === false ? e.deltaX : -e.deltaX; // x > 0: the fingers move right (with "natural" scrolling the wheel is the other way round)
+    swipe.y += Math.abs(e.deltaY);
+    if (Math.abs(swipe.x) >= SWIPE_DISTANCE && Math.abs(swipe.x) > swipe.y * 2) { swipe.done = true; navCommand(swipe.x > 0 ? 'back' : 'forward'); }
+  }, { capture: true, passive: true });
 }
 
 
@@ -1909,6 +1913,7 @@ const LOG_PLACES = [
   { id: 'youtube', name: 'YouTube search', hosts: ['www.youtube.com', 'youtube.com'], limit: null, note: 'Not published' },
   { id: 'ytpics', name: 'YouTube thumbnails', hosts: ['img.youtube.com'], limit: null, note: 'Not published' },
   { id: 'flags', name: 'Country flags', hosts: ['flagcdn.com'], limit: null, note: 'Not published' },
+  { id: 'discord', name: 'Discord webhook', hosts: ['discord.com'], limit: null, note: 'Not published' },
   { id: 'google', name: 'Google Drive sync', hosts: ['www.googleapis.com', 'oauth2.googleapis.com', 'accounts.google.com'], limit: { count: 12000, ms: 60000, unit: 'minute' }, note: '12,000 per minute' },
   { id: 'github', name: 'GitHub (updates)', hosts: ['api.github.com', 'github.com'], limit: { count: 60, ms: 3600000, unit: 'hour', onlyHost: 'api.github.com' }, note: '60 per hour' },
 ];
@@ -2181,7 +2186,7 @@ async function switchListMode(mode) {
   state.selectedId = null; state.detailLoaded = null; state.multiShownId = null; state.multiViewId = null;
   state.multi.clear();
   multiRecordsCache.clear(); multiHistoryCache.clear();
-  state.tagFilters = {}; state.edelMin = state.edelMax = null; if (window.fx) fx.syncEdelInputs(); updateTagFilterCount();
+  state.tagFilters = {}; state.edelMin = state.edelMax = null; state.extra = Pure.cleanExtra(null); if (window.fx) { fx.syncEdelInputs(); fx.syncExtraInputs(); } updateTagFilterCount();
   $('#recordsCol').hidden = true;
   $('#detailInner').innerHTML = '<div class="detail-placeholder">Select a level on the left to see its details.</div>';
   markRangeCards();
@@ -2213,9 +2218,10 @@ function populateStatusFilter(data) {
 //   "name"          the whole level name must equal it (capitals ignored)
 //   a || b          either part
 //   id:123  song:123  tag:wave  tag:"high cps"  pos:50  pos:1-75  pos:>150  status:extended
+//   points:>=300  edel:60-90  edel:none  edel:pending  gddl:20-25  nlw:text  2p:yes  raw:no  fav:yes  followed:no  desc:text
 //                   filters - everything in one `||` part must match (filters AND text)
 // An unclosed quote (still typing) is treated as plain text.
-const SEARCH_FILTER_RE = /\b(id|song|tag|pos|status)\s*:\s*("[^"]*"|\S+)/gi;
+const SEARCH_FILTER_RE = /\b(id|song|tag|pos|status|points|edel|gddl|nlw|2p|raw|favourite|favorite|fav|followed|follow|desc)\s*:\s*("[^"]*"|\S+)/gi;
 function searchTerms(raw) {
   return String(raw).replace(/[\u201C\u201D]/g, '"').replace(/[\u2018\u2019]/g, "'").split('||').map(piece => {
     const filters = [];
@@ -2263,9 +2269,22 @@ function levelFilterOk(l, f) {
       const n = +m[2];
       switch (m[1]) { case '<': return p < n; case '<=': return p <= n; case '>': return p > n; case '>=': return p >= n; default: return p === n; }
     }
+    case 'points': return Pure.matchRange(l.points == null ? null : l.points / 10, v) === true; // the list shows the API's points divided by 10
+    case 'edel':
+      if (v === 'none' || v === 'unrated') return l.edel_enjoyment == null && l.is_edel_pending !== true;
+      if (v === 'pending') return l.is_edel_pending === true;
+      return Pure.matchRange(l.edel_enjoyment, v) === true;
+    case 'gddl': return Pure.matchRange(l.gddl_tier === '' ? null : l.gddl_tier, v) === true;
+    case 'nlw': return String(l.nlw_tier || '').toLowerCase().includes(v);
+    case '2p': { const b = yesNoOf(v); return b != null && (l.two_player === true) === b; }
+    case 'raw': { const b = yesNoOf(v); return b != null && (l.requires_raw_footage === true) === b; }
+    case 'fav': case 'favourite': case 'favorite': { const b = yesNoOf(v); return b != null && isFavourite(l.level_id) === b; }
+    case 'follow': case 'followed': { const b = yesNoOf(v); return b != null && isFollowing(l.level_id) === b; }
+    case 'desc': return String(l.description || '').toLowerCase().includes(v);
     default: return true;
   }
 }
+const yesNoOf = (v) => (/^(y|yes|true|1)$/.test(v) ? true : /^(n|no|false|0)$/.test(v) ? false : null);
 // Song names the app already knows (looked up from the song menu, or in bulk from Settings): id -> { name, artist }
 const songNames = new Map();
 let songVersion = 0; // goes up whenever a song becomes known, so cached search text is rebuilt
@@ -2362,6 +2381,8 @@ function applyFilters() {
   const completedOnly = $('#completedOnly').checked;
   const includeTags = Object.entries(state.tagFilters).filter(([, m]) => m === 'include').map(([k]) => k);
   const excludeTags = Object.entries(state.tagFilters).filter(([, m]) => m === 'exclude').map(([k]) => k);
+  const extraOn = Pure.extraCount(state.extra) > 0;
+  const extraCtx = extraOn ? (() => { const fav = new Set(state.favourites.map(f => String(f.level_id))), fol = new Set(state.following.map(f => String(f.level_id))); return { isFav: (id) => fav.has(String(id)), isFollow: (id) => fol.has(String(id)) }; })() : null;
   let list = state.levels.filter(l => {
     if (status !== '__all__' && l.status !== status) return false;
     if (completedOnly && !state.completedIds.has(String(l.level_id))) return false;
@@ -2374,6 +2395,7 @@ function applyFilters() {
       const e = l.edel_enjoyment;
       if (e == null || (state.edelMin != null && e < state.edelMin) || (state.edelMax != null && e > state.edelMax)) return false;
     }
+    if (extraOn && !Pure.levelExtraOk(l, state.extra, extraCtx)) return false;
     if (!terms.length) return true;
     const text = levelText(l);
     return terms.some(t => levelMatchesTerm(l, t, text.hay, text.name));
@@ -2432,6 +2454,28 @@ const ALL_TAGS = [
   'Ball', 'UFO', 'Wave', 'Robot', 'Spider', 'Old Swing', 'New Swing', 'Duals', 'Overall',
 ];
 state.tagFilters = {}; // lowercase tag -> 'include' | 'exclude'
+state.extra = Pure.cleanExtra(null); // the other filters under the tag button: position, list points, GDDL tier, EDEL rating, two-player, raw footage, favourited, followed
+
+// Tag descriptions: the main process learns them from the whole tags that level details carry and keeps them; hovering a tag shows its description.
+const tagTip = (name) => { const i = Pure.tagInfoOf(name); return i ? i.description : ''; };
+const tagTitleAttr = (name) => { const d = tagTip(name); return d ? ` title="${escapeHtml(d)}"` : ''; };
+function applyTagTips(root) {
+  (root || document).querySelectorAll('.tag-pill[data-tag], .tag-pill[data-apply-tag]').forEach(el => {
+    const d = tagTip(el.dataset.tag || el.dataset.applyTag);
+    if (d && el.dataset.tip !== d) el.dataset.tip = d;
+  });
+  updateTagInfoRow();
+}
+async function refreshTagInfo() {
+  try { Pure.loadTagInfo(await window.aredl.getTagInfo()); } catch { /* the tags just have no description yet */ }
+  applyTagTips();
+}
+function updateTagInfoRow() {
+  const row = $('#tagInfoRow'); if (!row) return;
+  const missing = panelTags().filter(t => !Pure.tagInfoOf(t)).length;
+  row.hidden = missing === 0 && !$('#tagInfoLoad').disabled;
+  if (!$('#tagInfoLoad').disabled) $('#tagInfoStatus').textContent = missing ? `${missing} ${missing === 1 ? 'tag has' : 'tags have'} no description yet. Hover a tag to read it.` : '';
+}
 
 // Classic shows the full known tag set; another list shows the tags its levels actually have.
 function panelTags() {
@@ -2446,13 +2490,28 @@ function renderTagFilterPanel() {
   $('#tagFilterPills').innerHTML = panelTags().map(t => {
     const key = t.toLowerCase();
     const mode = state.tagFilters[key] || '';
-    return `<span class="tag-pill ${mode}" data-tag="${escapeHtml(key)}">${escapeHtml(t)}</span>`;
+    return `<span class="tag-pill ${mode}" data-tag="${escapeHtml(key)}"${tagTitleAttr(t)}>${escapeHtml(t)}</span>`;
   }).join('');
+  updateTagInfoRow();
 }
 renderTagFilterPanel();
 
+$('#tagInfoLoad').addEventListener('click', async () => {
+  const btn = $('#tagInfoLoad'), status = $('#tagInfoStatus');
+  btn.disabled = true; btn.textContent = 'Loading…'; $('#tagInfoRow').hidden = false; status.textContent = 'Reading descriptions from a few levels. This takes a moment.';
+  let r = null;
+  try { r = await window.aredl.loadTagDescriptions(); } catch (err) { r = { ok: false, error: errMsg(err) }; }
+  btn.disabled = false; btn.textContent = 'Load descriptions';
+  await refreshTagInfo();
+  if (!r || !r.ok) showToast(r && r.busy ? 'Descriptions are already loading' : `Couldn’t load the descriptions${r && r.error ? `: ${r.error}` : ''}`);
+  else if (r.missing) showToast(`${r.missing} ${r.missing === 1 ? 'tag still has' : 'tags still have'} no description`);
+  else showToast('Every tag has a description now');
+});
+if (window.aredl.onTagInfo) window.aredl.onTagInfo(() => refreshTagInfo());
+refreshTagInfo();
+
 function updateTagFilterCount() {
-  const n = Object.keys(state.tagFilters).length + (state.edelMin != null || state.edelMax != null ? 1 : 0);
+  const n = Object.keys(state.tagFilters).length + (state.edelMin != null || state.edelMax != null ? 1 : 0) + Pure.extraCount(state.extra);
   const badge = $('#tagFilterCount');
   badge.hidden = n === 0;
   badge.textContent = n;
@@ -2462,7 +2521,7 @@ $('#tagFilterBtn').addEventListener('click', () => $('#tagFilterCollapse').class
 
 $('#tagFilterClear').addEventListener('click', () => {
   state.tagFilters = {};
-  state.edelMin = state.edelMax = null; if (window.fx) fx.syncEdelInputs();
+  state.edelMin = state.edelMax = null; state.extra = Pure.cleanExtra(null); if (window.fx) { fx.syncEdelInputs(); fx.syncExtraInputs(); }
   renderTagFilterPanel();
   updateTagFilterCount();
   applyFilters();
@@ -2932,6 +2991,27 @@ function syncFollowButtons(levelId) {
   });
 }
 
+// The side colour of a Discord bot message, from the picture it shows
+window.aredl.onBotColour(async ({ id, url }) => {
+  const level = /\/levels\/full\/(\d+)\.webp/.exec(url), video = /img\.youtube\.com\/vi\/([\w-]{11})\//.exec(url);
+  const key = level ? `a:${level[1]}` : video && video[1];
+  const colours = key ? await thumbnailColours(key).catch(() => null) : null;
+  window.aredl.botFollowed({ id, colour: colours && colours.accent });
+});
+
+// Follow / unfollow asked for through the Discord bot
+window.aredl.onBotFollow(async ({ id, levelId, mode, follow }) => {
+  let ok = false;
+  try {
+    await ensureLevels(mode);
+    await loadFollowStores();
+    const level = levelOf(mode, levelId) || state.following.find(f => String(f.level_id) === String(levelId));
+    if (level && isFollowing(level.level_id) !== follow) await toggleFollow(level);
+    ok = !!level && isFollowing(level.level_id) === follow;
+  } catch { /* reported as not done */ }
+  window.aredl.botFollowed({ id, ok });
+});
+
 async function toggleFollow(level) {
   if (level.level_id == null) return;
   await loadFollowStores();
@@ -3045,6 +3125,7 @@ async function checkFollowed({ manual = false } = {}) {
       await saveFollowNotifs();
       bumpNotifBadge(added);
       if (appSettings.notifyFollowed === true && !document.hasFocus()) window.aredl.desktopNotify({ ...Pure.describeFollowNotices(followNotifs.slice(0, added)), tab: 'notifications' }).catch(() => {}); // (in the background: the toast below would not be seen)
+      window.aredl.webhookFollow(followNotifs.slice(0, added).reverse().map(n => ({ mode: n.mode, change: n.text, level: levelsOf(n.mode).find(l => String(l.level_id) === String(n.level_id)) || { name: n.level_name, level_id: n.level_id } }))).catch(() => {});
       showToast(`${added} new update${added === 1 ? '' : 's'} on followed levels`);
       if (document.getElementById('tab-notifications').classList.contains('active')) renderNotifications();
     } else if (manual) {
@@ -3329,7 +3410,11 @@ function plStatsHtml(done) {
 
 // the play and edit buttons of an entry (in a row, and in the runs inside a level)
 function plActionButtons(e, r) {
-  return `${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}<button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>`;
+  // the Death Tracker skull: only for a level the mod has data for; a run passes the % it covers
+  const dtBtn = (window.fx && fx.dtHas && fx.dtHas(r.id))
+    ? `<button type="button" class="icon-tool" data-pl-dt="${escapeHtml(String(r.id))}"${plIsDone(e) ? '' : ` data-pl-dt-from="${plStartOf(e) ?? 0}" data-pl-dt-to="${Number(e.percent)}"`} data-tip="Deaths from the Death Tracker mod" aria-label="Show the Death Tracker data"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.2a6.5 6.2 0 0 1 13 0c0 1.9-.8 3.2-2 4v2.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-2.3c-1.2-.8-2-2.1-2-4z"/><circle cx="7.3" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.7" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><path d="M10 11.6l-.8 1.5h1.6zM8.2 16.3v-2M10 16.3v-1.6M11.8 16.3v-2"/></svg></button>`
+    : '';
+  return `${dtBtn}${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}<button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>`;
 }
 
 function renderPersonal() {
@@ -6074,7 +6159,7 @@ function selectLevel(level, { force = false } = {}) {
       <div class="video-tags" data-fx="chips" data-fx-key="tags">${(level.tags || []).map(t => {
         const key = t.toLowerCase();
         const mode = state.tagFilters[key] || '';
-        return `<span class="tag-pill ${mode}" data-apply-tag="${escapeHtml(key)}">${escapeHtml(t)}</span>`;
+        return `<span class="tag-pill ${mode}" data-apply-tag="${escapeHtml(key)}"${tagTitleAttr(t)}>${escapeHtml(t)}</span>`;
       }).join('')}</div>
       <div class="stat-plain-grid level-facts" data-fx="facts" data-fx-key="facts">
         ${factRowHtml([
@@ -6367,7 +6452,7 @@ function renderMultiSelection() {
   levels.forEach(l => (l.tags || []).forEach(t => { if (!tagMap.has(String(t).toLowerCase())) tagMap.set(String(t).toLowerCase(), String(t)); }));
   const orderOf = (key) => { const i = ALL_TAGS.findIndex(t => t.toLowerCase() === key); return i === -1 ? 1e6 : i; };
   const tagsHtml = [...tagMap.entries()].sort((a, b) => orderOf(a[0]) - orderOf(b[0]) || a[1].localeCompare(b[1])).map(([key, label]) =>
-    `<span class="tag-pill ${state.tagFilters[key] || ''}" data-apply-tag="${escapeHtml(key)}">${escapeHtml(label)}</span>`).join('');
+    `<span class="tag-pill ${state.tagFilters[key] || ''}" data-apply-tag="${escapeHtml(key)}"${tagTitleAttr(label)}>${escapeHtml(label)}</span>`).join('');
 
   const publisherIds = [...new Set(levels.map(l => l.publisher_id).filter(v => v != null).map(String))];
   const countText = `${levels.length} levels selected`;
@@ -8426,6 +8511,13 @@ async function jumpToSubmission(levelId) {
   setOpenSubmission(idx, { autoplay: true });
   card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
+
+// the Personal list's skull button: the Death Tracker data of the level (of the run's range when it sits on a run)
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-pl-dt]');
+  if (!b || !window.fx || !fx.openDeathTracker) return;
+  fx.openDeathTracker(b.dataset.plDt, b.dataset.plDtTo != null ? { from: Number(b.dataset.plDtFrom), to: Number(b.dataset.plDtTo) } : null);
+});
 
 // the Personal list's video button: the miniplayer (Ctrl / Cmd / middle click: the browser)
 document.addEventListener('click', (e) => {

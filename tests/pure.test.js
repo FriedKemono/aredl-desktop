@@ -424,3 +424,88 @@ test('leaderboardScore and whatIfScore compare a row and a person the same way f
   assert.equal(Pure.whatIfScore('Hardest', { best: null }), -Infinity);
   assert.ok(Pure.whatIfScore('Hardest', mine) > Pure.leaderboardScore(row, 'Hardest', pos)); // a harder level (smaller position) scores higher
 });
+
+test('rankSeries picks one list, sorting and scope in time order, and rankScale puts the best rank on top with whole numbers', () => {
+  const mk = (at, mode, g, c, source = 'account') => ({ mode, source, at, country: 36, ranks: { TotalPoints: { g, c }, RawPoints: { g: null, c: null }, ExtremeCount: { g: null, c: null }, Hardest: { g: null, c: null } } });
+  const samples = [mk('2026-03-01T00:00:00.000Z', 'classic', 30, 4), mk('2026-01-01T00:00:00.000Z', 'classic', 40, null), mk('2026-02-01T00:00:00.000Z', 'platformer', 9, 1)];
+  assert.deepEqual(Pure.rankSeries(samples, 'classic', 'account', 'TotalPoints', 'global').map(p => p.rank), [40, 30]);
+  assert.deepEqual(Pure.rankSeries(samples, 'classic', 'account', 'TotalPoints', 'country').map(p => p.rank), [4]); // a record without a country rank is left out
+  assert.deepEqual(Pure.rankSeries(samples, 'classic', 'account', 'RawPoints', 'global'), []);
+  assert.deepEqual(Pure.rankSeries([mk('2026-04-01T00:00:00.000Z', 'classic', 11, 2, 'personal')], 'classic', 'account', 'TotalPoints', 'global'), []); // another source is another line
+  assert.deepEqual(Pure.rankSeries([mk('2026-04-01T00:00:00.000Z', 'classic', 11, 2, 'personal')], 'classic', 'personal', 'TotalPoints', 'global').map(p => p.rank), [11]);
+  assert.deepEqual(Pure.rankSeries(samples, 'classic', 'account', 'TotalPoints', 'global', (ms) => ms >= Date.parse('2026-02-15')).map(p => p.rank), [30]);
+  assert.deepEqual(Pure.rankSeries(null, 'classic', 'account', 'TotalPoints', 'global'), []);
+  const sc = Pure.rankScale([12, 15, 9]);
+  assert.ok(sc.min >= 1 && sc.min <= 9 && sc.max >= 15);
+  assert.ok(sc.ticks.every(Number.isInteger) && sc.ticks.length >= 2 && sc.ticks[0] === sc.min && sc.ticks[sc.ticks.length - 1] === sc.max);
+  assert.ok(Pure.rankScale([1, 1]).min === 1 && Pure.rankScale([1, 1]).max > 1); // rank 1 alone still has a range, and never goes below 1
+});
+
+test('deathRates: reach is how many got to a percent, pass is how many got past it once there', () => {
+  const agg = { f0: { 0: 2, 1: 1, 100: 1 }, runs: [[0, 100, 1], [76, 100, 2]] };
+  const both = Pure.deathRates(agg, 'both'), at = (r, p) => r.points[p];
+  assert.equal(both.total, 7);
+  assert.deepEqual([at(both, 0).started, at(both, 0).reached, at(both, 0).died], [5, 5, 2]);
+  assert.equal(at(both, 0).pass, 0.6);                     // 3 of the 5 that reached 0 % got past it
+  assert.equal(at(both, 1).reach, 0.6);                    // 3 of 5 got to 1 %
+  assert.equal(at(both, 76).started, 7);                   // the two runs that began at 76 % count from there on
+  assert.equal(at(both, 100).pass, null);                  // nothing to pass at the end
+  const f0 = Pure.deathRates(agg, 'f0');
+  assert.deepEqual([at(f0, 1).started, at(f0, 1).reached, at(f0, 1).pass], [4, 2, 0.5]);
+  assert.equal(Pure.deathRates(agg, 'runs').total, 3);
+  assert.equal(Pure.deathRates(null, 'both').total, 0);
+});
+
+test('addNoteClick keeps every click of a note, oldest first, and only the newest NOTE_HISTORY_MAX', () => {
+  const n = { days: 1 };
+  Pure.addNoteClick(n, 1, '2026-12-17T10:00:00.000Z');
+  n.days = 0; Pure.addNoteClick(n, -1, '2026-12-17T11:00:00.000Z');
+  assert.deepEqual(n.history, [{ at: '2026-12-17T10:00:00.000Z', d: 1, days: 1 }, { at: '2026-12-17T11:00:00.000Z', d: -1, days: 0 }]);
+  for (let i = 0; i < Pure.NOTE_HISTORY_MAX + 5; i++) Pure.addNoteClick(n, 1, '2026-12-18T00:00:00.000Z');
+  assert.equal(n.history.length, Pure.NOTE_HISTORY_MAX);
+  assert.equal(n.history[0].d, 1);
+});
+
+test('matchRange reads the same range forms as pos: in the search box', () => {
+  assert.equal(Pure.matchRange(50, '50'), true);
+  assert.equal(Pure.matchRange(50, '1-75'), true);
+  assert.equal(Pure.matchRange(80, '1-75'), false);
+  assert.equal(Pure.matchRange(150, '>150'), false);
+  assert.equal(Pure.matchRange(150, '<=150'), true);
+  assert.equal(Pure.matchRange(12.5, '>=12.5'), true);
+  assert.equal(Pure.matchRange(null, '1-75'), false);
+  assert.equal(Pure.matchRange(5, 'abc'), null);
+});
+
+test('levelExtraOk applies the extra list filters; points are the displayed ones (the API sends ten times)', () => {
+  const lv = { level_id: 1, position: 40, points: 3505, gddl_tier: 28.4, edel_enjoyment: 81, is_edel_pending: false, two_player: true, requires_raw_footage: false };
+  const ctx = { isFav: (id) => id === 1, isFollow: () => false };
+  const ok = (o) => Pure.levelExtraOk(lv, Pure.cleanExtra(o), ctx);
+  assert.equal(ok({}), true);
+  assert.equal(ok({ pointsMin: 350, pointsMax: 351 }), true);
+  assert.equal(ok({ pointsMin: 400 }), false);
+  assert.equal(ok({ posMin: 1, posMax: 39 }), false);
+  assert.equal(ok({ gddlMin: 28 }), true);
+  assert.equal(ok({ edel: 'rated' }), true);
+  assert.equal(ok({ edel: 'pending' }), false);
+  assert.equal(ok({ twoPlayer: 'yes', raw: 'no' }), true);
+  assert.equal(ok({ raw: 'yes' }), false);
+  assert.equal(ok({ fav: 'yes' }), true);
+  assert.equal(ok({ follow: 'yes' }), false);
+  assert.equal(Pure.levelExtraOk({ level_id: 2, position: 5 }, Pure.cleanExtra({ gddlMin: 1 }), ctx), false); // no GDDL tier: does not pass a tier filter
+  assert.equal(Pure.extraCount(Pure.cleanExtra({ posMin: 1, posMax: 9, edel: 'rated', raw: 'bogus' })), 2);
+  assert.deepEqual(Pure.cleanExtra({ pointsMin: -3, edel: 'x' }), Pure.EXTRA_DEFAULT);
+});
+
+test('a tag learns its description from a whole tag and keeps it by name', () => {
+  const v = Pure.tagInfoVersion();
+  Pure.tagNames([{ id: '11111111-2222-3333-4444-555555555555', name: 'Test Tag', description: ' Needs  testing ', category: 'Gameplay' }]);
+  assert.equal(Pure.tagInfoOf('test tag').description, 'Needs  testing');
+  assert.ok(Pure.tagInfoVersion() > v);
+  const v2 = Pure.tagInfoVersion();
+  Pure.tagNames([{ name: 'Test Tag', description: 'Needs  testing' }]);
+  assert.equal(Pure.tagInfoVersion(), v2); // nothing new
+  Pure.loadTagInfo([{ name: 'Saved One', description: 'From the file' }, { nope: true }]);
+  assert.equal(Pure.tagInfoOf('SAVED ONE').description, 'From the file');
+  assert.equal(Pure.tagInfoOf('unknown'), null);
+});

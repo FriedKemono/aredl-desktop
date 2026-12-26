@@ -226,4 +226,4 @@ This strictness is deliberate: any Jukebox update that renames, adds, removes or
 4. Anything new that contacts the network goes through `miscFetch` so it appears in Settings › Other requests.
 5. If a real Jukebox file disagrees with section 5, fix `jukebox.js` constants, the fixture in `tests/jukebox.test.js`, and this file together, and re-tag the statement **[verified]**.
 6. Greyed-out buttons must always carry the reason in `data-tip`. A button that the file-changes setting turns off, or that can never apply to a row, is not drawn at all (section 11).
-7. Run `npm test`; the tests in this area use temporary folders only and never touch a real GD install.
+7. The tests in this area (`npm test`, run locally; deliveries are checked by syntax only) use temporary folders only and never touch a real GD install.

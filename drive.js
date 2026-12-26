@@ -249,7 +249,25 @@ function createDrive({ userDataDir, safeStorage, openExternal, request, fileName
     const c = client(), t = loadTokens(), s = loadState();
     return { configured: !!(c.clientId && c.clientSecret), builtIn: c.builtIn, signedIn: !!t, account: t ? t.email : null, folder: t && s.folderId ? { id: s.folderId, name: s.folderName } : null, cacheDir: cacheDir() };
   }
-  return { info, setClient, signIn, cancelSignIn, signOut, listFolders, peek, connect, disconnect, active, pull, push, cacheDir };
+  // a small JSON file of its own in the connected folder (the bot's host)
+  const named = async (name) => {
+    const folder = loadState().folderId;
+    const r = await api('GET', `https://www.googleapis.com/drive/v3/files?q=${q(`'${folder}' in parents and name='${name}' and trashed=false`)}&fields=files(id)&orderBy=modifiedTime%20desc&pageSize=1`, {}, 'Google Drive: looked for the bot host');
+    return { folder, id: r.files?.[0]?.id || null };
+  };
+  async function readNamed(name) {
+    const { id } = await named(name);
+    if (!id) return null;
+    const body = await api('GET', `https://www.googleapis.com/drive/v3/files/${id}?alt=media`, { text: true }, 'Google Drive: read the bot host');
+    try { return JSON.parse(body); } catch { return null; }
+  }
+  async function writeNamed(name, value) {
+    let { folder, id } = await named(name);
+    if (!id) id = (await api('POST', 'https://www.googleapis.com/drive/v3/files?fields=id', { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [folder] }) }, 'Google Drive: made the bot host file')).id;
+    await api('PATCH', `https://www.googleapis.com/upload/drive/v3/files/${id}?uploadType=media&fields=id`, { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(value) }, 'Google Drive: saved the bot host');
+  }
+
+  return { readNamed, writeNamed, info, setClient, signIn, cancelSignIn, signOut, listFolders, peek, connect, disconnect, active, pull, push, cacheDir };
 }
 
 module.exports = { createDrive };
