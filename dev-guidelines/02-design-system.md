@@ -165,7 +165,7 @@ The corner player is its own window (see 03-patterns.md), always above every oth
 
 ## Motion
 
-Popups fade/scale in (`fxFadeIn`, `fxPopIn`, ~0.16–0.2s, `cubic-bezier(.2,.8,.2,1)`) and out again (`fxFadeOut`, `fxPopOut`, 0.15s, class `closing`). Dropdowns/context menus use `ddIn` / `ddOut`. Hover and state changes on controls take 0.12s. Keep new motion in that range. Three switches turn it down: `prefers-reduced-motion` and **Reduce motion** (`body.no-motion`) stop animation, **Lite mode** (`body.lite`) also removes blur and shadows; every new animation must be covered by these.
+Popups fade/scale in (`fxFadeIn`, `fxPopIn`, ~0.16–0.2s, `cubic-bezier(.2,.8,.2,1)`) and out again (`fxFadeOut`, `fxPopOut`, 0.15s, class `closing`). Dropdowns/context menus use `ddIn` / `ddOut`. Hover and state changes on controls take 0.12s. Keep new motion in that range. Tab switches and view switches bring items in one by one (`renderer/view-fx.js`); a tab has no CSS entrance animation of its own. A new kind of switcher goes in its `SWITCHERS`, a new kind of card or row in `WHOLE`. `#detailInner` is one item there, and level changes stay with `panel-fx.js`. Three switches turn it down: `prefers-reduced-motion` and **Reduce motion** (`body.no-motion`) stop animation, **Lite mode** (`body.lite`) also removes blur and shadows; every new animation must be covered by these.
 
 The level panel’s own transitions (text fades, glides, tag and divider moves) are described in 03-patterns.md, “Level page transitions”: 0.15–0.34s, the same easing, off in the same three cases.
 

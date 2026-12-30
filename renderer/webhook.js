@@ -2,7 +2,7 @@
 // The Discord webhook window (Notifications tab): settings on the left, the message as Discord draws it on the right.
 (() => {
   const make = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-  const SAMPLE_CHANGE = { newLevel: 'Added to the list', follow: 'Moved up from #12 to #9', account: 'Your record was accepted.' };
+  const SAMPLE_EXTRA = { old_position: 12, rank: 118, old_rank: 131, queue: 8, status: 'Accepted', reason: 'Missing click audio.' };
 
   // Discord's text formatting, on escaped text
   function markdown(src) {
@@ -30,159 +30,190 @@
     const box = make('div', 'dc-box'); box.style.borderLeftColor = `#${c.accent_color.toString(16).padStart(6, '0')}`; box.append(...c.components.map(draw)); return box;
   }
 
-  fx.openWebhook = async function openWebhook() {
+  // Settings › Discord bot. Built the first time Settings is opened, so starting the app loads nothing for it.
+  let built = false;
+  async function build() {
+    appSettings.discordWebhook = (await window.aredl.getSettings()).discordWebhook;
     const cfg = Pure.cleanWebhook(appSettings.discordWebhook);
-    let type = 'newLevel', saveTimer = null, focused = null;
+    let saveTimer = null, open = null, shot = {};
     const save = () => { clearTimeout(saveTimer); saveTimer = null; return setSetting('discordWebhook', cfg); };
-    const m = fx.openModal({ title: 'Discord messages', wide: true, persistent: true, onClose: () => { if (saveTimer) save(); } });
-    m.box.classList.add('hook');
-    const grid = make('div', 'hook-grid'), edit = make('div', 'hook-edit'), side = make('div', 'hook-side'), preview = make('div', 'dc');
-    const note = make('div', 'fx-note small');
-    note.setAttribute('role', 'status');
-    const sample = () => ({ type, mode: 'classic', change: SAMPLE_CHANGE[type], level: type === 'account' ? null : levelsOf('classic')[0] || { name: 'Example level', position: 1, level_id: 0, points: 5000 } });
-    let shot = {}; // the sample level's picture and colour, as a real message would have them
-    const redraw = () => {
-      const s = sample(), msg = Pure.buildWebhook(cfg, type, { ...Pure.webhookVars(type, s.level, s.mode, s.change), image: shot.url });
-      if (cfg.types[type].autoColor && shot.colour != null && s.level) msg.components.at(-1).accent_color = shot.colour;
-      const who = make('div', 'dc-name');
-      if (msg.avatar_url && cfg.method !== 'dm') { const a = make('img'); a.alt = ''; a.src = msg.avatar_url; who.append(a); }
-      who.append(cfg.method === 'dm' ? 'Your bot’s name' : msg.username || 'Webhook’s own name');
-      preview.replaceChildren(who, ...msg.components.map(draw));
+    const later = () => { clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
+    const note = make('div', 'dh-status'); note.setAttribute('role', 'status');
+    new MutationObserver(() => { if (note.textContent) note.scrollIntoView({ block: 'nearest' }); }).observe(note, { childList: true });
+    const row = (...n) => { const r = make('div', 'dh-row'); r.append(...n); return r; };
+    const section = (title, ...n) => { const s = make('section', 'dh-sec'); s.append(make('h4', '', title), ...n); return s; };
+    const button = (label, ghost, fn) => { const b = make('button', `btn small-btn${ghost ? ' btn-ghost' : ''}`, label); b.type = 'button'; b.addEventListener('click', fn); return b; };
+    const chip = (label, on, fn) => { const b = make('button', `fx-listchip${on ? ' on' : ''}`, label); b.type = 'button'; b.addEventListener('click', fn); return b; };
+    const input = (value, label, fn, type = 'text') => {
+      const i = make('input', 'fx-input'); i.type = type; i.value = value ?? ''; i.placeholder = label; i.setAttribute('aria-label', label); i.autocomplete = 'off';
+      if (fn) i.addEventListener('input', () => fn(i.value));
+      return i;
     };
-    const changed = () => { redraw(); clearTimeout(saveTimer); saveTimer = setTimeout(save, 400); };
-
-    const field = (label, obj, key, tag = 'input', max = 256) => {
-      const wrap = make('label', 'hook-field', label), i = make(tag, tag === 'input' ? 'fx-input' : '');
-      if (tag === 'input') i.type = 'text';
-      i.maxLength = max; i.value = obj[key];
-      i.addEventListener('input', () => { obj[key] = i.value; changed(); });
-      i.addEventListener('focus', () => { focused = i; });
-      wrap.append(i); return wrap;
+    const check = (label, obj, key, after) => {
+      const w = make('label', 'checkbox-wrap'), i = make('input'); i.type = 'checkbox'; i.checked = obj[key];
+      i.addEventListener('change', () => { obj[key] = i.checked; later(); after?.(); });
+      w.append(i, ` ${label}`); return w;
     };
-    const toggle = (label, obj, key) => {
-      const wrap = make('label', 'checkbox-wrap'), i = make('input'); i.type = 'checkbox'; i.checked = obj[key];
-      i.addEventListener('change', () => { obj[key] = i.checked; changed(); });
-      wrap.append(i, ` ${label}`); return wrap;
-    };
-    const button = (label, ghost, onClick) => { const b = make('button', `btn small-btn${ghost ? ' btn-ghost' : ''}`, label); b.type = 'button'; b.addEventListener('click', onClick); return b; };
-    const row = (...nodes) => { const r = make('div', 'fx-row'); r.append(...nodes); return r; };
-
-    const url = make('input', 'fx-input'); url.type = 'password'; url.autocomplete = 'off'; url.setAttribute('aria-label', 'Webhook address');
-    const showSaved = (has) => { url.placeholder = has ? 'An address is saved. Paste a new one to replace it.' : 'Paste the webhook address from Discord'; };
-    showSaved(await window.aredl.webhookHasUrl());
-    const setUrl = async (value) => {
-      const r = await window.aredl.webhookSetUrl(value);
-      note.textContent = r.ok ? (value ? 'Address saved.' : 'Address removed.') : r.error;
-      if (r.ok) { url.value = ''; showSaved(!!value); }
+    const select = (label, options, value, fn) => {
+      const s = make('select', 'fx-select'); s.setAttribute('aria-label', label);
+      for (const [v, t] of options) s.add(new Option(t, v));
+      s.value = value; s.addEventListener('change', () => fn(s.value)); return s;
     };
 
-    const token = make('input', 'fx-input'); token.type = 'password'; token.autocomplete = 'off'; token.setAttribute('aria-label', 'Bot token');
-    const showToken = (has) => { token.placeholder = has ? 'A token is saved. Paste a new one to replace it.' : 'Paste the bot token'; };
-    showToken(await window.aredl.webhookHasToken());
-    const setToken = async (value) => {
-      const r = await window.aredl.webhookSetToken(value);
-      note.textContent = r.ok ? (value ? 'Token saved.' : 'Token removed.') : r.error;
-      if (r.ok) { token.value = ''; showToken(!!value); }
+    // ---- connection ----
+    const secret = async (label, has, set) => {
+      const box = input('', label, null, 'password');
+      const show = (saved) => { box.placeholder = saved ? `${label} saved` : label; };
+      show(await window.aredl[has]());
+      const apply = async (value) => { const r = await window.aredl[set](value); note.textContent = r.ok ? (value ? 'Saved.' : 'Removed.') : r.error; if (r.ok) { box.value = ''; show(!!value); if (set === 'webhookSetToken') lookUp(); } };
+      return row(box, button('Save', false, () => { if (box.value.trim()) apply(box.value); }), button('Remove', true, () => apply('')));
     };
-    const userId = field('User ID of the person to message', cfg, 'userId', 'input', 20);
-    userId.querySelector('input').addEventListener('focus', () => { focused = null; }); // variables don’t belong here
+    const urlRow = await secret('Webhook address', 'webhookHasUrl', 'webhookSetUrl');
+    const tokenRow = await secret('Bot token', 'webhookHasToken', 'webhookSetToken');
+    const who = make('div', 'dh-who');
+    let whoTimer = 0, whoRun = 0;
+    const lookUp = () => {
+      clearTimeout(whoTimer);
+      const run = ++whoRun, id = cfg.userId;
+      who.replaceChildren();
+      if (!id) return;
+      whoTimer = setTimeout(async () => {
+        const u = await window.aredl.webhookWho(id);
+        if (run !== whoRun) return; // the box has changed since
+        if (u.error) return who.replaceChildren(make('span', '', u.error));
+        const pic = picture(u.avatar, ''), text = make('div');
+        text.append(make('b', '', u.name), make('small', '', `@${u.username}${u.bot ? ' · this is a bot, enter your own ID' : ''}`));
+        who.replaceChildren(pic, text);
+      }, 500);
+    };
+    const userId = input(cfg.userId, 'Your Discord user ID', (v) => { cfg.userId = v.trim(); later(); lookUp(); });
 
-    const hookBox = make('div', 'hook-edit'), dmBox = make('div', 'hook-edit'), methods = make('div', 'fx-listbar');
+    const hookBox = make('div', 'dh-stack'), dmBox = make('div', 'dh-stack'), methods = make('div', 'dh-row');
+    const sender = make('div', 'dh-stack'); sender.hidden = true;
+    sender.append(row(input(cfg.name, 'Sender name', (v) => { cfg.name = v; later(); }), input(cfg.avatar, 'Sender picture link', (v) => { cfg.avatar = v; later(); })), check('Allow pings', cfg, 'pings'));
+    hookBox.append(urlRow, row(button('Sender options', true, () => { sender.hidden = !sender.hidden; })), sender);
+    dmBox.append(tokenRow, userId, who);
+    lookUp();
     const showMethod = () => {
       hookBox.hidden = cfg.method === 'dm'; dmBox.hidden = cfg.method !== 'dm';
-      methods.replaceChildren(...[['webhook', 'Channel webhook'], ['dm', 'Direct message']].map(([k, label]) => {
-        const b = make('button', `fx-listchip${k === cfg.method ? ' on' : ''}`, label); b.type = 'button';
-        b.addEventListener('click', () => { cfg.method = k; note.textContent = ''; showMethod(); changed(); });
-        return b;
-      }));
+      methods.replaceChildren(...[['webhook', 'Channel webhook'], ['dm', 'Direct message']].map(([k, l]) => chip(l, k === cfg.method, () => { cfg.method = k; later(); showMethod(); if (open) drawRules(); })));
     };
 
-    const chips = make('div', 'fx-listbar'), form = make('div', 'hook-edit');
-    const buildForm = () => {
-      const t = cfg.types[type];
-      focused = null;
-      chips.replaceChildren(...Object.entries(Pure.HOOK_TYPES).map(([k, label]) => {
-        const b = make('button', `fx-listchip${k === type ? ' on' : ''}`, label); b.type = 'button';
-        b.addEventListener('click', () => { type = k; buildForm(); redraw(); });
-        return b;
-      }));
-      const pic = make('select', 'fx-select'); pic.setAttribute('aria-label', 'Picture');
-      for (const [v, label] of [['none', 'No picture'], ['large', 'With picture']]) pic.add(new Option(label, v));
-      pic.value = t.picture;
-      pic.addEventListener('change', () => { t.picture = pic.value; changed(); });
-      const color = make('input'); color.type = 'color'; color.value = t.color; color.setAttribute('aria-label', 'Colour of the side line');
-      color.addEventListener('input', () => { t.color = color.value; changed(); });
-      const vars = row(...Pure.HOOK_VARS.map((v) => {
-        const b = make('button', 'fx-listchip', `{${v}}`); b.type = 'button';
-        b.addEventListener('click', () => {
-          if (!focused) focused = form.querySelector('textarea');
-          focused.setRangeText(`{${v}}`, focused.selectionStart, focused.selectionEnd, 'end');
-          focused.focus(); focused.dispatchEvent(new Event('input'));
-        });
-        return b;
-      }));
-      form.replaceChildren(
-        toggle('Send this type', t, 'on'),
-        field('Text above the card (a role ping goes here)', t, 'above', 'input', 400),
-        field('Title', t, 'title'), field('Message', t, 'body', 'textarea', 2900), field('Footer', t, 'footer', 'input', 400),
-        make('div', 'fx-note small', 'Variables are added where the cursor is. Discord formatting such as **bold** works.'), vars,
-        row(pic, color, toggle('Colour from picture', t, 'autoColor'), toggle('Divider', t, 'divider'), toggle('Link button', t, 'button')),
-        field('Button text', t, 'buttonLabel', 'input', 80),
-        row(button('Reset this message', true, () => { cfg.types[type] = { ...Pure.HOOK_DEFAULTS[type] }; buildForm(); changed(); })),
-      );
-    };
+    // ---- setup guide ----
+    const guide = make('div', 'hook-guide'); guide.hidden = true;
+    const step = (title, lines) => { const ul = make('ul'); ul.append(...lines.map(l => make('li', '', l))); guide.append(make('h4', '', title), ul); };
+    const portal = make('a', '', 'Open the Discord Developer Portal'); portal.href = 'https://discord.com/developers/applications'; portal.target = '_blank'; portal.rel = 'noopener';
+    guide.append(portal);
+    step('1. Create the bot', ['New Application, name it, Create.', 'Bot page: Reset Token, then Copy. Never share it.', 'Optional: Installation page, set Install Link to None; then turn off Public Bot.', 'Leave Interactions Endpoint URL empty.']);
+    step('2. Save it here', ['Choose Direct message, paste the token and press Save.']);
+    step('3. Invite it', ['Use a server you are in (or press + in Discord to make one), then press the button below.']);
+    guide.append(button('Open invite link', false, async () => { const link = await window.aredl.webhookInvite(); if (link) window.open(link); else note.textContent = 'Save the bot token first.'; }));
+    step('4. Allow messages', ['Right-click the server, Privacy Settings, turn on Direct Messages.']);
+    step('5. Your user ID', ['Discord User Settings, Advanced, turn on Developer Mode.', 'Right-click your name, Copy User ID, and paste it here.']);
+    step('6. Test', ['Open Advanced settings on a notification and press Send a test.']);
 
-    edit.append(
-      toggle('Send notifications to Discord', cfg, 'on'),
-      methods, hookBox, dmBox,
-      chips, form,
-    );
-    side.append(preview, row(button('Send a test', false, async () => {
-      note.textContent = 'Sending…';
-      await save();
-      const r = await window.aredl.webhookTest(sample());
-      note.textContent = r.ok ? 'Test sent.' : r.error || 'The test couldn’t be sent.';
-    })), note, make('div', 'fx-note small', 'Messages are sent while the app is running. Followed levels follow the changes chosen on the Followed tab. AREDL notifications need sign-in and can hold private details.'));
-    hookBox.append(
-      url, row(button('Save address', false, () => { if (url.value.trim()) setUrl(url.value); }), button('Remove', true, () => setUrl(''))),
-      field('Sender name', cfg, 'name', 'input', 80), field('Sender picture (https link)', cfg, 'avatar', 'input', 500),
-      toggle('Allow pings', cfg, 'pings'),
-    );
-    dmBox.append(
-      token, row(button('Save token', false, () => { if (token.value.trim()) setToken(token.value); }), button('Remove', true, () => setToken(''))),
-      userId,
-      make('div', 'fx-note small', 'The bot has to share a server with that person. To copy a user ID, turn on Developer Mode in Discord, then right-click the person and choose Copy User ID.'),
-    );
-    const botNote = make('div', 'fx-note small');
-    const showBot = async () => {
-      const s = await window.aredl.webhookBotState();
-      botNote.textContent = { off: 'Commands are off. They need a saved token and a user ID.', connecting: 'Connecting to Discord…', online: 'Bot online: commands work while the app is running.', offline: 'Not connected. Trying again shortly.', rejected: 'Discord rejected the bot token.', elsewhere: 'Another computer is hosting the bot.', unchecked: 'Google Drive couldn’t be checked, so the bot is waiting.' }[s] || '';
-    };
-    const botTimer = setInterval(() => { if (botNote.isConnected) showBot(); else clearInterval(botTimer); }, 2000);
-    const hostWrap = make('label', 'checkbox-wrap'), hostBox = make('input'); hostBox.type = 'checkbox'; hostBox.checked = cfg.commands;
-    const takeOver = button('Take over from the other computer', true, () => {
-      if (takeOver.dataset.armed) return host(true, true);
-      takeOver.dataset.armed = '1'; takeOver.textContent = 'Click again to take over';
-    });
+    // ---- hosting ----
+    const state = make('span', 'dh-state');
+    const showBot = async () => { const s = await window.aredl.webhookBotState(); state.textContent = { off: 'Off', connecting: 'Connecting…', online: 'Online', offline: 'Reconnecting…', rejected: 'Token rejected', elsewhere: 'Hosted elsewhere', unchecked: 'Waiting for Drive' }[s] || ''; state.dataset.state = s; };
+    const hostBox = make('input'); hostBox.type = 'checkbox'; hostBox.checked = cfg.commands;
+    const hostWrap = make('label', 'checkbox-wrap'); hostWrap.append(hostBox, ' Run slash commands on this computer');
+    const takeOver = button('Take over', true, () => { if (takeOver.dataset.armed) return host(true, true); takeOver.dataset.armed = '1'; takeOver.textContent = 'Click again'; });
     takeOver.hidden = true;
     const host = async (on, force) => {
-      hostBox.disabled = true; note.textContent = 'Checking Google Drive…';
-      await save();
+      hostBox.disabled = true; await save();
       const r = await window.aredl.webhookHost(on, force);
       cfg.commands = on && r.ok; appSettings.discordWebhook = cfg; hostBox.checked = cfg.commands; hostBox.disabled = false;
-      takeOver.hidden = !r.taken; delete takeOver.dataset.armed; takeOver.textContent = 'Take over from the other computer';
-      note.textContent = r.ok ? (r.unchecked ? 'Google Drive isn’t connected, so other computers weren’t checked.' : on ? 'This computer is now hosting the bot.' : 'Hosting is off.') : r.error;
-      showBot();
+      takeOver.hidden = !r.taken; delete takeOver.dataset.armed; takeOver.textContent = 'Take over';
+      note.textContent = r.ok ? '' : r.error; showBot();
     };
     hostBox.addEventListener('change', () => host(hostBox.checked));
-    hostWrap.append(hostBox, ' Host the bot’s commands on this computer');
-    dmBox.append(hostWrap, takeOver, botNote);
-    showBot();
-    showMethod();
-    grid.append(edit, side);
-    m.body.append(grid);
-    buildForm(); redraw();
-    window.aredl.webhookPicture({ mode: 'classic', level_id: levelsOf('classic')[0]?.level_id }).then(r => { shot = r || {}; redraw(); }).catch(() => {});
+    setInterval(async () => {
+      if (!state.offsetParent || hostBox.disabled) return;
+      cfg.commands = hostBox.checked = Pure.cleanWebhook((await window.aredl.getSettings()).discordWebhook).commands; // the app can turn hosting off by itself
+      showBot();
+    }, 3000);
+
+    // ---- notification rules ----
+    const rules = make('div', 'dh-rules'), adder = make('div', 'dh-add'); adder.hidden = true;
+    const sample = (r) => {
+      const level = r.kind === 'account' ? null : levelsOf('classic')[0] || { name: 'Example level', position: 3, level_id: 0, points: 5000 };
+      return { id: r.id, mode: 'classic', change: r.kind === 'account' ? 'Your record was accepted.' : 'Moved up from #12 to #9', level, extra: SAMPLE_EXTRA };
+    };
+    const advanced = (r) => {
+      const box = make('div', 'dh-adv'), form = make('div', 'dh-stack'), preview = make('div', 'dc');
+      let focused = null;
+      const redraw = () => {
+        const s = sample(r), msg = Pure.buildWebhook(cfg, r, { ...Pure.webhookVars(r.kind, s.level, s.mode, s.change, s.extra), image: shot.url });
+        if (r.autoColor && shot.colour != null && r.picture !== 'none' && s.level) msg.components.at(-1).accent_color = shot.colour;
+        const who = make('div', 'dc-name', cfg.method === 'dm' ? 'Your bot' : msg.username || 'Webhook');
+        preview.replaceChildren(who, ...msg.components.map(draw));
+      };
+      const changed = () => { redraw(); later(); };
+      const field = (label, key, tag = 'input', max = 256) => {
+        const w = make('label', 'hook-field', label), i = make(tag, tag === 'input' ? 'fx-input' : '');
+        i.maxLength = max; i.value = r[key];
+        i.addEventListener('input', () => { r[key] = i.value; changed(); });
+        i.addEventListener('focus', () => { focused = i; });
+        w.append(i); return w;
+      };
+      const vars = make('div', 'dh-row'); vars.hidden = true;
+      vars.append(...Pure.HOOK_VARS.map(v => chip(`{${v}}`, false, () => {
+        if (!focused) focused = form.querySelector('textarea');
+        focused.setRangeText(`{${v}}`, focused.selectionStart, focused.selectionEnd, 'end'); focused.focus(); focused.dispatchEvent(new Event('input'));
+      })));
+      const color = make('input'); color.type = 'color'; color.value = r.color; color.setAttribute('aria-label', 'Side colour');
+      color.addEventListener('input', () => { r.color = color.value; changed(); });
+      form.append(
+        field('Title', 'title'), field('Message', 'body', 'textarea', 2900), field('Footer', 'footer', 'input', 400), field('Text above (for a role ping)', 'above', 'input', 400),
+        row(button('Insert variable', true, () => { vars.hidden = !vars.hidden; })), vars,
+        row(color, check('Colour from picture', r, 'autoColor', redraw), select('Picture', [['large', 'With picture'], ['none', 'No picture']], r.picture, (v) => { r.picture = v; changed(); })),
+        row(check('Divider', r, 'divider', redraw), check('Link button', r, 'button', redraw)),
+        field('Button text', 'buttonLabel', 'input', 80),
+        row(button('Send a test', false, async () => { note.textContent = 'Sending…'; await save(); const x = await window.aredl.webhookTest(sample(r)); note.textContent = x.ok ? 'Test sent.' : x.error || 'The test couldn’t be sent.'; }),
+          button('Reset message', true, () => { Object.assign(r, Pure.hookRule(r.kind, { id: r.id, on: r.on, from: r.from, to: r.to, mode: r.mode })); later(); drawRules(); })),
+      );
+      box.append(form, preview); redraw(); return box;
+    };
+    const place = (r, key, label) => { const i = input(r[key], label, (v) => { r[key] = Number.parseInt(v, 10) > 0 ? Number.parseInt(v, 10) : null; later(); }, 'number'); i.min = 1; i.classList.add('dh-num'); return i; };
+    function drawRules() {
+      rules.replaceChildren(...cfg.rules.map((r) => {
+        const kind = Pure.HOOK_KINDS[r.kind], card = make('div', 'dh-rule');
+        const head = row(check(kind.label, r, 'on'));
+        if (kind.range) head.append(make('span', '', 'from #'), place(r, 'from', 'any'), make('span', '', 'to #'), place(r, 'to', 'any'));
+        if (kind.queueLimit) head.append(make('span', '', 'at #'), place(r, 'to', '10'), make('span', '', 'or better'));
+        if (kind.hasMode) head.append(select('List', [['any', 'Both lists'], ['classic', 'Classic'], ['platformer', 'Platformer']], r.mode, (v) => { r.mode = v; later(); }));
+        const more = button(open === r.id ? 'Hide settings' : 'Advanced settings', true, () => { open = open === r.id ? null : r.id; drawRules(); });
+        const remove = button('✕', true, () => { cfg.rules = cfg.rules.filter(x => x !== r); later(); drawRules(); });
+        more.classList.add('dh-push'); remove.setAttribute('aria-label', `Remove ${kind.label}`);
+        head.append(more, remove); card.append(head);
+        if (open === r.id) card.append(advanced(r));
+        return card;
+      }));
+      if (!cfg.rules.length) rules.append(make('div', 'dh-empty', 'No notifications yet.'));
+    }
+    for (const group of new Set(Object.values(Pure.HOOK_KINDS).map(k => k.group))) {
+      adder.append(make('b', '', group), row(...Object.entries(Pure.HOOK_KINDS).filter(([, k]) => k.group === group).map(([key, k]) => chip(k.label, false, () => {
+        if (cfg.rules.length >= 30) { note.textContent = 'That’s the most notifications you can have.'; return; }
+        cfg.rules.push(Pure.hookRule(key)); adder.hidden = true; later(); drawRules();
+      }))));
+    }
+
+    document.getElementById('discordSettings').replaceChildren(
+      section('Connection', methods, hookBox, dmBox, row(button('How to set up a bot', true, () => { guide.hidden = !guide.hidden; })), guide),
+      section('Commands', row(hostWrap, state, takeOver)),
+      section('Notifications', check('Send notifications to Discord', cfg, 'on'), rules, row(button('＋ Add notification', false, () => { adder.hidden = !adder.hidden; })), adder),
+      note,
+    );
+    showMethod(); showBot(); drawRules();
+    window.aredl.webhookPicture({ mode: 'classic', level_id: levelsOf('classic')[0]?.level_id }).then((x) => { shot = x || {}; if (open) drawRules(); }).catch(() => {});
+  }
+  const shown = () => {
+    if (!window.appBooted) return setTimeout(shown, 200); // the app was opened straight onto Settings
+    if (!built) { built = true; build(); }
   };
-  document.getElementById('notifHookBtn').addEventListener('click', () => fx.openWebhook());
+  new IntersectionObserver(([entry]) => { if (entry.isIntersecting) shown(); }).observe(document.getElementById('discordCard'));
+  fx.openWebhook = () => { // from the command palette
+    const card = document.getElementById('discordCard');
+    showTab('settings'); window.unfoldSettingsFor(card); card.scrollIntoView({ block: 'start' });
+  };
 })();

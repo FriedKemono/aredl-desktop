@@ -6,7 +6,7 @@
 // Uses globals from app.js: showTab, state, appSettings, setSetting, selectLevel, hideContextMenu...
 // ---------------------------------------------------------------------------
 (() => {
-  const TOUR_VERSION = 2; // raise this to show the tour again to everyone after adding big new features
+  const TOUR_VERSION = 3; // raise this to show the tour again to everyone after adding big new features
 
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const q = (sel) => document.querySelector(sel);
@@ -279,6 +279,14 @@
       body: 'Settings goes much further than this tour: accent colour, corner roundness, list density, backdrop blur and brightness, how videos behave, how often things refresh, and more. Have a poke around, nothing here can break anything.',
     },
     {
+      id: 'discord',
+      tab: 'settings',
+      target: '#discordCard h3',
+      side: 'bottom',
+      title: 'Discord bot',
+      body: 'Your own Discord bot can message you about new and followed levels, and answer commands while the app is open. <b>How to set up a bot</b> in this category walks you through it.',
+    },
+    {
       id: 'done',
       title: 'That’s it!',
       body: 'You’re all set. If you ever want a refresher, go to <b>Settings → About</b> and press <b>Replay tour</b>.',
@@ -297,11 +305,11 @@
   const originalPlay = () => { const row = [...document.querySelectorAll('.fx-modal.songmenu .fx-nongrow')].find(r => [...r.querySelectorAll('.fx-chip')].some(c => c.textContent === 'Original')); return row ? row.querySelector('.nong-icon') : null; };
   const SPOTLIGHTS = {
     'discord-webhook': {
-      tab: 'notifications',
-      target: '#notifHookBtn',
+      tab: 'settings',
+      target: '#discordCard h3',
       side: 'bottom',
-      title: 'Discord messages',
-      body: 'Sends notifications to a Discord channel or as a direct message. The window has a message editor with a live preview.',
+      title: 'Discord bot',
+      body: 'Set up a bot, choose what it sends and design each message here, with a live preview.',
     },
     'diff-examples': {
       tab: 'list',
@@ -346,7 +354,9 @@
     },
     'export-tags': {
       tab: 'settings',
-      target: '#levelTagExport',
+      // the button needs raw responses on, and that switch needs advanced settings on: the first of the three that shows is pointed at
+      target: () => (appSettings.showAdvanced !== true ? document.getElementById('showAdvanced')?.closest('label')
+        : appSettings.showRaw !== true ? document.getElementById('showRawToggle')?.closest('label') : '#levelTagExport'),
       side: 'left',
       title: 'Export tags',
       body: 'This button saves a file with every tag id found in the saved level lists, together with its name and category. It is only shown while <b>Show raw API responses</b> is on.',
@@ -572,7 +582,7 @@
       title: 'Sync timing',
       body: 'Once a Google Drive folder is chosen, the save, check, link and timer options sit side by side here.',
     },
-    'settings-groups': {
+    'settings-card-groups': {
       tab: 'settings',
       target: () => { const c = q('#bgStyleSelect'); return c && c.closest('.settings-card'); },
       side: 'left',

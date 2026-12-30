@@ -36,7 +36,7 @@
     ${EndIf}
   !endif
 
-  nsExec::Exec `"$SYSDIR\taskkill.exe" /F /T /IM "${APP_EXECUTABLE_FILENAME}"`
+  nsExec::Exec `"$SYSDIR\taskkill.exe" /F /IM "${APP_EXECUTABLE_FILENAME}"`
   Pop $R0
   ${If} $R0 == 0
     Sleep 1200 ; let Windows release the files

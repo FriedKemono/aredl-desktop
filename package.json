@@ -1,6 +1,6 @@
 {
   "name": "aredl-desktop",
-  "version": "1.4.1",
+  "version": "1.4.3",
   "description": "AREDL Desktop",
   "main": "main.js",
   "author": "you",
@@ -29,10 +29,12 @@
   "build": {
     "appId": "net.aredl.desktop.unofficial",
     "productName": "AREDL Desktop",
+    "electronLanguages": ["en", "en-US"],
     "icon": "build/icon.ico",
     "files": [
       "main.js",
       "discord-bot.js",
+      "discord-watch.js",
       "discord-commands.js",
       "bot-host.js",
       "mac-updater.js",

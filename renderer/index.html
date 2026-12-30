@@ -139,10 +139,12 @@
         </div>
         <div class="collapse" id="tagFilterCollapse"><div class="collapse-inner">
         <div id="tagFilterPanel" class="tag-filter-panel">
-          <div class="tag-filter-head">
-            <span class="dim" style="margin:0;">Click a tag: green = must have, red = must not have.</span>
+          <div class="tag-filter-head" id="tagFilterHead">
+            <strong>Filters</strong>
             <button class="linklike" id="tagFilterClear">Clear all</button>
+            <button class="fx-x" id="tagFilterClose" type="button" aria-label="Close" data-tip="Close"><svg viewBox="0 0 20 20" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 5l10 10M15 5 5 15"/></svg></button>
           </div>
+          <span class="dim tag-filter-hint">Click a tag: green = must have, red = must not have.</span>
           <div id="tagFilterPills" class="tag-filter-pills"></div>
           <div class="tag-info-row" id="tagInfoRow" hidden>
             <span class="dim" id="tagInfoStatus">Some tags have no description yet. Hover a tag to read it.</span>
@@ -224,51 +226,57 @@
     <section class="tab" id="tab-favourites">
       <div class="tab-header">
         <div class="tab-title-row">
-          <h2>Favourites <span class="dim-count" id="favCount"></span></h2>
+          <h2 title="Right-click a level in the Demon List to favourite it. Click a level here to open it.">Favourites <span class="dim-count" id="favCount"></span></h2>
+          <input type="search" class="fx-input" id="favSearch" placeholder="Search by name or ID" aria-label="Search favourites">
           <select id="favSortBy">
             <option value="position">Sort: Position</option>
             <option value="list">Sort: List (Main / Extended…)</option>
             <option value="category">Sort: Category</option>
           </select>
         </div>
-        <p class="dim" style="margin:0;">Right-click a level in the Demon List to favourite it. Click a level here to open it in the list.</p>
       </div>
-      <div class="fx-listbar" id="favListBar"></div>
+      <div class="fav-toolbar">
+        <div class="fx-listbar" id="favListBar"></div>
+        <div class="fav-chips" id="favChips" role="group" aria-label="Show one category"></div>
+      </div>
       <div id="favList" class="fav-list"></div>
     </section>
 
     <section class="tab" id="tab-personal">
       <div class="tab-header">
         <div class="tab-title-row">
-          <h2>Personal list <span class="dim-count" id="plCount"></span></h2>
+          <h2 title="Your own hardest-levels list. Use the pencil on a row to edit it.">Personal list <span class="dim-count" id="plCount"></span></h2>
           <div class="title-actions">
-            <select id="plSort">
-              <option value="hardest">Sort: Hardest first</option>
-              <option value="placement">Sort: AREDL placement</option>
-              <option value="date">Sort: Newest completion</option>
-              <option value="attempts">Sort: Most attempts</option>
-              <option value="name">Sort: Name</option>
-            </select>
-            <button class="refresh-btn" id="plCopyBtn" title="Copy the whole list as CSV, ready to paste into a spreadsheet">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M4 13V5a2 2 0 0 1 2-2h7"/></svg>
-              <span>Copy as CSV</span>
+            <button class="btn" id="plAddBtn">+ Add level</button>
+          </div>
+        </div>
+        <div class="pl-bar">
+          <div class="pl-views">
+            <button class="refresh-btn" id="plListBtn" type="button"><span>List</span></button>
+            <button class="refresh-btn" id="plStatsBtn" title="Charts and a yearly recap of your list">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 16V9M9 16V4M14 16v-5M3 16.5h14"/></svg>
+              <span>Stats</span>
             </button>
             <button class="refresh-btn" id="plNotesBtn" data-tip="Notes and a day counter for chosen levels">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h7.5L16 7v9a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M12 3.5V7h4M7 11h6M7 14h4"/></svg>
               <span>Notes</span>
             </button>
-            <button class="refresh-btn" id="plStatsBtn" title="Charts and a yearly recap of your list">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 16V9M9 16V4M14 16v-5M3 16.5h14"/></svg>
-              <span>Stats</span>
-            </button>
-            <button class="refresh-btn" id="plWhatIfBtn" title="Points and rank after beating chosen levels">
+          </div>
+          <span class="pl-list-only"><select id="plSort">
+              <option value="hardest">Sort: Hardest first</option>
+              <option value="placement">Sort: AREDL placement</option>
+              <option value="date">Sort: Newest completion</option>
+              <option value="attempts">Sort: Most attempts</option>
+              <option value="name">Sort: Name</option>
+            </select><button class="refresh-btn" id="plCopyBtn" title="Copy the whole list as CSV, ready to paste into a spreadsheet">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="10" height="11" rx="2"/><path d="M4 13V5a2 2 0 0 1 2-2h7"/></svg>
+              <span>Copy as CSV</span>
+            </button></span>
+          <button class="refresh-btn" id="plWhatIfBtn" title="Points and rank after beating chosen levels">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14l4.5-4.5 3 3L17 6"/><path d="M12 6h5v5"/></svg>
               <span>What if…</span>
             </button>
-            <button class="btn" id="plAddBtn">+ Add level</button>
-          </div>
         </div>
-        <p class="dim" style="margin:0;">Your own hardest-levels list: attempts, physics, version, clears, date and video for each level you've beaten, plus your runs (like 53-79 or 20-100). Use the pencil on a row to edit it.</p>
       </div>
       <div id="plStats" class="fx-stats" hidden></div>
       <div id="plNotes" class="fx-stats pl-notes" hidden></div>
@@ -297,12 +305,18 @@
       <div class="tab-header">
         <div class="tab-title-row">
           <h2>Followed levels <span class="dim-count" id="followCount"></span></h2>
+          <input type="search" class="fx-input" id="followSearch" placeholder="Search followed" aria-label="Search followed levels">
+          <select id="followSort" aria-label="Sort followed levels"><option value="position">Sort: Position</option><option value="changed">Sort: Recently changed</option><option value="name">Sort: Name</option></select>
           <button class="refresh-btn" id="followCheckBtn" title="Check followed levels for changes now">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3.4h-3.4"/></svg>
             <span>Check now</span>
           </button>
         </div>
-        <p class="dim" style="margin:0;" id="followHint">Right-click a level in the Demon List and choose Follow level. Updates are checked once when the app starts and then on the interval you pick in Settings (every 2 minutes by default). They show up in the Notifications tab.</p>
+
+      </div>
+      <div class="follow-timer" id="followTimer">
+        <div><small id="followTimerLabel">Next check in</small><b id="followTimerTime">–:––</b></div>
+        <div class="follow-bar" role="progressbar" aria-label="Time until the next check" aria-valuemin="0" aria-valuemax="100"><i id="followTimerFill"></i></div>
       </div>
       <div id="followList" class="follow-list"></div>
     </section>
@@ -313,17 +327,17 @@
           <h2>Leaderboard <span class="dim-count" id="lbCount"></span></h2>
           <div class="title-actions">
             <div class="search-wrap lb-search"><input id="lbSearch" type="text" placeholder="Search this page" autocomplete="off"></div>
-            <button class="refresh-btn" id="lbWhatIfBtn" title="Points and rank after beating chosen levels">
-              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14l4.5-4.5 3 3L17 6"/><path d="M12 6h5v5"/></svg>
-              <span>What if…</span>
-            </button>
             <button class="refresh-btn" id="lbRefreshBtn" title="Reload this page of the leaderboard">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3.4h-3.4"/></svg>
               <span>Refresh</span>
             </button>
           </div>
         </div>
-        <p class="dim" style="margin:0;" id="lbInfo"></p>
+        <div class="lb-bar" id="lbBar"><button class="refresh-btn" id="lbWhatIfBtn" title="Points and rank after beating chosen levels">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 14l4.5-4.5 3 3L17 6"/><path d="M12 6h5v5"/></svg>
+              <span>What if…</span>
+            </button>
+          <p class="dim" id="lbInfo"></p></div>
         <div class="legend lb-filters" id="lbFilters" hidden>
           <span class="filter-pill active lb-country-chip" id="lbCountryChip" style="--c:var(--accent)"></span>
           <button class="filter-pill filter-clear" id="lbCountryClear" type="button">Clear country filter</button>
@@ -337,7 +351,7 @@
     <section class="tab" id="tab-packs">
       <div class="tab-header">
         <div class="tab-title-row">
-          <h2>Packs <span class="dim-count" id="packsCount"></span></h2>
+          <h2 title="Groups of levels that award bonus points when every level is beaten. Open a pack to see its levels.">Packs <span class="dim-count" id="packsCount"></span></h2>
           <div class="title-actions">
             <div class="search-wrap lb-search"><input id="packsSearch" type="text" placeholder="Search packs, tiers or levels" autocomplete="off"></div>
             <button class="refresh-btn" id="packsRefreshBtn" title="Reload the packs">
@@ -346,8 +360,9 @@
             </button>
           </div>
         </div>
-        <p class="dim" style="margin:0;">Groups of levels that award bonus points when every level is beaten. Open a pack to see its levels.</p>
+
       </div>
+      <div class="fav-chips sub-chips" id="packsChips" role="group" aria-label="Show one tier"></div>
       <div id="packsState" class="state"></div>
       <div id="packsList"></div>
       <div id="packsRawZone" class="debug-info"></div>
@@ -357,6 +372,7 @@
       <div class="tab-header">
         <div class="tab-title-row">
           <h2>Changelog</h2>
+          <input type="search" class="fx-input" id="changelogSearch" placeholder="Search by level" aria-label="Search the changelog">
           <button class="refresh-btn" id="changelogRefreshBtn" data-refresh="changelog" title="Reload the changelog">
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3.4h-3.4"/></svg>
             <span>Refresh</span>
@@ -389,7 +405,7 @@
         </div>
         <div class="controls">
           <div class="search-wrap">
-            <input id="profileLookup" type="text" placeholder="Publisher ID to look up (optional)…" autocomplete="off">
+            <input id="profileLookup" type="text" placeholder="Look up a player by their ID…" autocomplete="off">
           </div>
           <button id="profileLookupBtn" class="btn">Look up</button>
           <button id="myProfileBtn" class="btn btn-ghost">My profile</button>
@@ -402,8 +418,14 @@
     <section class="tab" id="tab-submissions">
       <div class="tab-header">
         <div class="tab-title-row">
-          <h2>My Submissions</h2>
+          <h2>My Submissions <span class="dim-count" id="subCount"></span></h2>
           <div class="title-actions">
+            <select id="submissionsSortBy">
+            <option value="status" selected>Sort: Status</option>
+            <option value="changed">Sort: Last changed</option>
+            <option value="submitted">Sort: Submission time</option>
+            <option value="position">Sort: Queue position</option>
+          </select>
             <button class="btn" id="submitRecordBtn" type="button">+ Submit record</button>
             <button class="refresh-btn" id="submissionsRefreshBtn" data-refresh="submissions" title="Reload your submissions">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M16.5 10a6.5 6.5 0 1 1-1.9-4.6"/><path d="M16.5 3.5v3.4h-3.4"/></svg>
@@ -411,16 +433,10 @@
             </button>
           </div>
         </div>
-        <div class="controls">
-          <select id="submissionsSortBy">
-            <option value="status" selected>Sort: Status</option>
-            <option value="changed">Sort: Last changed</option>
-            <option value="submitted">Sort: Submission time</option>
-            <option value="position">Sort: Queue position</option>
-          </select>
-        </div>
+
       </div>
       <div id="submissionsState" class="state">Sign in from Settings to see your submissions.</div>
+      <div class="fav-chips sub-chips" id="subChips" role="group" aria-label="Show one status"></div>
       <div id="submissionsList"></div>
       <div id="submissionsRawZone" class="debug-info"></div>
     </section>
@@ -428,9 +444,8 @@
     <section class="tab" id="tab-notifications">
       <div class="tab-header">
         <div class="tab-title-row">
-          <h2>Notifications</h2>
+          <h2>Notifications <span class="dim-count" id="notifCount"></span></h2>
           <div class="title-actions">
-          <button class="refresh-btn" id="notifHookBtn" type="button"><span>Discord messages</span></button>
           <button class="refresh-btn" id="notifClearAllBtn" title="Hide every notification currently shown" hidden>
             <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6M8.5 9v4.5M11.5 9v4.5"/></svg>
             <span>Clear all</span>
@@ -443,6 +458,7 @@
         </div>
       </div>
       <div id="notifState" class="state">Sign in from Settings to see notifications.</div>
+      <div class="fav-chips sub-chips" id="notifChips" role="group" aria-label="Show one kind"></div>
       <div id="notifList"></div>
       <div id="notifRawZone" class="debug-info"></div>
     </section>
@@ -879,6 +895,12 @@
             <div class="setting-label"><strong>About these settings</strong><small>The folder is where “Download to GD” writes, and only a folder that holds the game’s save files or downloaded songs is accepted. Only one backup exists: before each change the files about to change are copied, replacing the backup of the change before, so Undo only reverses the latest change. The folder is not synced because it is a path on this computer; the level of file changes is.</small></div>
           </div>
         </div>
+      </div>
+
+      <h3 class="settings-section">Discord bot</h3>
+      <div class="settings-card wide" id="discordCard" data-search="discord bot webhook direct message dm token user id commands notifications">
+        <h3>Discord messages</h3>
+        <div id="discordSettings"></div>
       </div>
 
       <h3 class="settings-section">Navigation &amp; shortcuts</h3>
@@ -1321,6 +1343,7 @@
 <script src="pure.js"></script>
 <script src="panel-fx.js"></script>
 <script src="app.js"></script>
+<script src="view-fx.js"></script>
   <script src="features.js"></script>
   <script src="packs.js"></script>
   <script src="extras.js"></script>

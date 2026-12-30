@@ -11,6 +11,8 @@ contextBridge.exposeInMainWorld('aredl', {
   getUpdateStatus: () => ipcRenderer.invoke('update:status'),
   webhookHasUrl: () => ipcRenderer.invoke('webhook:hasUrl'),
   webhookSetUrl: (url) => ipcRenderer.invoke('webhook:setUrl', url),
+  webhookInvite: () => ipcRenderer.invoke('webhook:invite'),
+  webhookWho: (id) => ipcRenderer.invoke('webhook:who', id),
   webhookHasToken: () => ipcRenderer.invoke('webhook:hasToken'),
   webhookSetToken: (token) => ipcRenderer.invoke('webhook:setToken', token),
   onBotFollow: (cb) => ipcRenderer.on('bot:follow', (_e, p) => cb(p)),

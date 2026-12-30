@@ -10,7 +10,7 @@ async function attachSubmissionBg(item, i) {
       }
       return vidOfDetail(detail);
     }, 'cards', 'aredl'); // submissions start from AREDL's picture (YouTube's when AREDL has none)
-    if (!css) return;
+    if (!css || submissionsSorted[i] !== item) return;
     const card = document.getElementById(`sub-${i}`);
     if (card) {
       card.classList.add('has-bg');
@@ -186,6 +186,7 @@ function showTab(name) {
   }
   if (name === 'settings' && window.refreshTransferChoices) window.refreshTransferChoices();
   if (name === 'settings' && window.fx && fx.onSettingsShown) fx.onSettingsShown();
+  if (name !== leaving && name === 'list') window.viewFx?.tab(name); // (before the players are laid out)
   pauseAllVideos(); // whatever was playing on the tab we're leaving is no longer visible
   try { [...docks].forEach(d => d.layout()); } catch { /* players not set up yet */ } // hide / move players now, not a frame later
   if (name === 'changelog' && !state.changelogLoaded) loadChangelog(true);
@@ -203,6 +204,7 @@ function showTab(name) {
     if (state.signedIn) $('#myProfileBtn').click();
   }
   try { updateNavIndicators(true); } catch { /* top bar not set up yet */ }
+  if (name !== leaving && name !== 'list') window.viewFx?.tab(name);
   pushNavState();
 }
 document.querySelectorAll('.nav-btn').forEach(b => b.addEventListener('click', () => showTab(b.dataset.tab)));
@@ -471,7 +473,6 @@ function markRangeCards() {
 }
 
 // Decimal places in "3.25 days ago" - Settings > App preferences > Dates (0-2).
-const dateDp = () => (Number.isInteger(appSettings.dateDp) && appSettings.dateDp >= 0 && appSettings.dateDp <= 2) ? appSettings.dateDp : 2;
 function formatRelativeTime(date) {
   const dp = Math.min(2, Math.max(0, Number.isFinite(appSettings.dateDp) ? appSettings.dateDp : 2));
   const diffSec = (Date.now() - date.getTime()) / 1000;
@@ -1047,7 +1048,7 @@ window.addEventListener('blur', () => navDragEnd(false));
           lines.forEach(l => { if (match(l.textContent)) { visible = true; l.classList.add('search-hit'); } else l.classList.add('search-hide'); });
         }
       } else {
-        visible = !unavailable(card) && match(card.textContent);
+        visible = !unavailable(card) && match(`${card.textContent} ${card.dataset.search || ''}`);
       }
       if (visible) shown.add(card); else card.classList.add('search-hide');
       if (visible) card.querySelectorAll('.setting-lines').forEach(box => { // a sub-category title stays only while a line under it shows
@@ -1248,13 +1249,11 @@ function animateFold(items, fold, commit) {
   }
 
   // ---- export: what is there to take, and what is ticked ----
-  let exportSections = [];
   async function loadChoices() {
     let info;
     try { info = await window.aredl.transferInfo(); } catch { return; }
     const ticked = new Set([...checksBox.querySelectorAll('input:checked')].map(i => i.value));
     const first = !checksBox.children.length;
-    exportSections = info;
     checksBox.replaceChildren(...info.map(sec => {
       const extra = sec.extra ? ` and ${plural(sec.extra, ['update notice', 'update notices'])}` : '';
       return checkRow(sec.id, sec, `${countText(sec.count, sec)}${sec.count ? extra : ''}`, { checked: first ? sec.id === 'settings' : ticked.has(sec.id), disabled: !sec.count });
@@ -1753,7 +1752,6 @@ function extractCompleted(levels, store) {
   }
 }
 
-function extractCompletedFromLevels(levels) { extractCompleted(levels, modeStore[tabModes.list]); }
 
 function setModeLevels(mode, data) {
   const st = modeStore[mode];
@@ -1778,7 +1776,11 @@ function reloadOtherLists() {
   MODES.filter(m => m !== tabModes.list).forEach(m => { modeStore[m].loaded = false; ensureLevels(m).then(() => { renderFavourites(); renderFollowed(); renderPersonal(); }); });
 }
 
+$('#apiKeyInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#signInBtn').click(); });
+let signingIn = false;
 $('#signInBtn').addEventListener('click', async () => {
+  if (signingIn) return;
+  signingIn = true;
   const key = $('#apiKeyInput').value;
   const msg = $('#signinMsg');
   msg.textContent = 'Verifying…';
@@ -1794,6 +1796,8 @@ $('#signInBtn').addEventListener('click', async () => {
   } catch (err) {
     msg.textContent = errMsg(err) || 'Sign in failed.';
     msg.className = 'msg err';
+  } finally {
+    signingIn = false;
   }
 });
 
@@ -2519,6 +2523,33 @@ function updateTagFilterCount() {
 
 $('#tagFilterBtn').addEventListener('click', () => $('#tagFilterCollapse').classList.toggle('open'));
 
+// The filter window floats over the page and is dragged by its title bar.
+(function floatingFilters() {
+  const win = $('#tagFilterCollapse'), head = $('#tagFilterHead');
+  document.body.appendChild(win); // outside the tab, so a moving tab does not move it
+  let pos = null, from = null;
+  const place = (x, y) => {
+    pos = { x: Math.max(8, Math.min(x, innerWidth - win.offsetWidth - 8)), y: Math.max(8, Math.min(y, innerHeight - 60)) };
+    win.style.left = `${pos.x}px`; win.style.top = `${pos.y}px`;
+  };
+  new MutationObserver(() => {
+    if (!win.classList.contains('open')) return;
+    const b = $('#tagFilterBtn').getBoundingClientRect();
+    place(pos ? pos.x : b.left, pos ? pos.y : b.bottom + 8);
+  }).observe(win, { attributeFilter: ['class'] });
+  head.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || e.target.closest('button')) return;
+    from = { x: e.clientX - pos.x, y: e.clientY - pos.y };
+    head.setPointerCapture(e.pointerId);
+  });
+  head.addEventListener('pointermove', e => { if (from) place(e.clientX - from.x, e.clientY - from.y); });
+  ['pointerup', 'pointercancel'].forEach(t => head.addEventListener(t, () => { from = null; }));
+  addEventListener('resize', () => { if (pos && win.classList.contains('open')) place(pos.x, pos.y); });
+  const close = () => { win.classList.remove('open'); $('#tagFilterBtn').focus(); };
+  $('#tagFilterClose').addEventListener('click', close);
+  win.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+})();
+
 $('#tagFilterClear').addEventListener('click', () => {
   state.tagFilters = {};
   state.edelMin = state.edelMax = null; state.extra = Pure.cleanExtra(null); if (window.fx) { fx.syncEdelInputs(); fx.syncExtraInputs(); }
@@ -2816,19 +2847,38 @@ async function toggleFavourite(level) {
   catch (err) { showToast(`Couldn't save favourites: ${errMsg(err)}`); }
 }
 
+let favChip = ''; // the one category being shown, or '' for all
+document.getElementById('favSearch').addEventListener('input', () => renderFavourites());
+document.getElementById('favChips').addEventListener('click', (e) => {
+  const chip = e.target.closest('[data-chip]');
+  if (chip) { favChip = chip.dataset.chip; renderFavourites(); }
+});
 function renderFavourites() {
   const el = document.getElementById('favList');
   if (!el) return;
   const mode = tabModes.favourites; // all | classic | platformer
   const customList = window.fx ? fx.activeList() : null; // one of your own lists is being shown instead of the favourites
   const source = customList ? customList.items.map(i => ({ level_id: i.level_id, name: i.name, mode: i.mode, label: 'favourited' })) : state.favourites;
-  const mine = source.filter(f => mode === 'all' || (f.mode || 'classic') === mode);
+  const inMode = source.filter(f => mode === 'all' || (f.mode || 'classic') === mode);
+  const categoryOf = (f) => (modeStore[f.mode || 'classic'].completedIds.has(String(f.level_id)) || (!customList && f.label === FAV_BEATEN.key) ? 'completed' : favLabelOf(f.label || 'favourited').key);
+  const counts = new Map();
+  if (!customList) inMode.forEach(f => counts.set(categoryOf(f), (counts.get(categoryOf(f)) || 0) + 1));
+  if (favChip && !counts.has(favChip)) favChip = ''; // its last level left, or one of your lists is showing
+  const chip = (key, name, color, n) => `<button type="button" class="fav-chip${favChip === key ? ' on' : ''}" data-chip="${key}" aria-pressed="${favChip === key}" style="--c:${color}">${key ? '<i class="dot"></i>' : ''}${escapeHtml(name)}<span>${n}</span></button>`;
+  $('#favChips').innerHTML = counts.size < 2 ? '' : chip('', 'All', 'var(--accent)', inMode.length)
+    + ['completed', ...FAV_LABELS.map(x => x.key)].filter(k => counts.has(k)).map(k => chip(k, k === 'completed' ? 'Completed' : favLabelOf(k).name, k === 'completed' ? '#4ade80' : favLabelOf(k).color, counts.get(k))).join('');
+  const find = $('#favSearch').value.trim().toLowerCase();
+  const nameOf = (f) => levelOf(f.mode || 'classic', f.level_id)?.name || f.name || '';
+  const mine = inMode.filter(f => (!favChip || categoryOf(f) === favChip) && (!find || nameOf(f).toLowerCase().includes(find) || String(f.level_id) === find));
   $('#favCount').textContent = mine.length ? `(${mine.length})` : '';
+  const sortSelect = $('#favSortBy'); // your own lists are always in position order
+  (sortSelect.closest('.dd') || sortSelect).style.display = customList ? 'none' : '';
   if (window.fx) fx.renderListBar();
   if (!mine.length) {
+    if (inMode.length) { el.innerHTML = '<div class="state">Nothing matches that search.</div>'; return; }
     el.innerHTML = customList
-      ? `<div class="state">${source.length ? 'None of the levels in this list are in that list.' : 'This list is empty. Right-click a level and choose “Add to a list…”.'}</div>`
-      : `<div class="state">No ${mode === 'platformer' ? 'platformer ' : mode === 'classic' ? 'classic ' : ''}favourites yet.</div>`;
+      ? `<div class="state">${source.length ? `No ${mode} levels in this list.` : 'This list is empty. Right-click a level and choose “Add to a list…”.'}</div>`
+      : `<div class="state">No ${mode === 'platformer' ? 'platformer ' : mode === 'classic' ? 'classic ' : ''}favourites yet. Right-click a level in the Demon List to add one.</div>`;
     return;
   }
   const rows = mine.map(f => {
@@ -2889,7 +2939,7 @@ function renderFavourites() {
   let groups = [{ name: null, rows }];
   if (sortMode === 'list') {
     groups = groupBy(r => r.status || 'Not loaded', k => k, k => STATUS_COLORS[k] || '#94a3b8', ['Main List', 'Extended List', 'Legacy', 'Pending', 'Removed']);
-  } else if (sortMode === 'category') {
+  } else if (sortMode === 'category' && !favChip) {
     groups = groupBy(r => isDone(r) ? 'completed' : favLabelOf(r.label).key,
       k => k === 'completed' ? 'Completed' : favLabelOf(k).name,
       k => k === 'completed' ? '#4ade80' : favLabelOf(k).color,
@@ -2950,14 +3000,28 @@ const followMinutes = () => (Number.isFinite(appSettings.followMins) ? appSettin
 function restartFollowTimer() {
   clearInterval(followTimer);
   const m = followMinutes();
-  if (m > 0) followTimer = setInterval(checkFollowed, m * 60000);
+  followNextAt = m > 0 ? Date.now() + m * 60000 : 0;
+  if (m > 0) followTimer = setInterval(() => { followNextAt = Date.now() + m * 60000; checkFollowed(); }, m * 60000);
+  drawFollowTimer();
 }
+let followNextAt = 0;
+function drawFollowTimer() {
+  const box = document.getElementById('followTimer');
+  const m = followMinutes(), left = Math.max(0, followNextAt - Date.now());
+  const off = m <= 0 || !followNextAt, secs = Math.ceil(left / 1000);
+  const done = followChecking ? 100 : off ? 0 : Math.min(100, 100 - left / (m * 600));
+  box.classList.toggle('checking', followChecking);
+  $('#followTimerLabel').textContent = followChecking ? 'Now' : off ? 'Automatic checks' : 'Next check in';
+  $('#followTimerTime').textContent = followChecking ? 'Checking…' : off ? 'Off' : `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  $('#followTimerFill').style.width = `${done}%`;
+  box.querySelector('.follow-bar').setAttribute('aria-valuenow', Math.round(done));
+}
+setInterval(() => { if (!document.hidden && $('#tab-followed').classList.contains('active')) drawFollowTimer(); }, 1000);
 
 state.following = [];   // [{ level_id, name, notify:{...}, lastSeenAt, lastChange }]
 let followNotifs = [];  // [{ id, level_id, level_name, category, text, at }]
 let followLoaded = false;
 let followChecking = false;
-let followLastChecked = null;
 
 async function loadFollowStores() {
   if (followLoaded) return;
@@ -3012,8 +3076,14 @@ window.aredl.onBotFollow(async ({ id, levelId, mode, follow }) => {
   window.aredl.botFollowed({ id, ok });
 });
 
+const followPending = new Set(); // a second press while the first is still asking would add the level twice
 async function toggleFollow(level) {
-  if (level.level_id == null) return;
+  const key = String(level.level_id);
+  if (level.level_id == null || followPending.has(key)) return;
+  followPending.add(key);
+  try { await changeFollow(level); } finally { followPending.delete(key); }
+}
+async function changeFollow(level) {
   await loadFollowStores();
   if (isFollowing(level.level_id)) {
     state.following = state.following.filter(f => String(f.level_id) !== String(level.level_id));
@@ -3090,11 +3160,13 @@ async function checkFollowed({ manual = false } = {}) {
   followChecking = true;
   const btn = $('#followCheckBtn');
   if (btn) btn.classList.add('spinning');
+  drawFollowTimer();
   let added = 0;
   try {
-    for (const f of state.following.slice()) {
+    const due = state.following.filter(f => Object.values(f.notify || {}).some(Boolean));
+    for (const f of due) {
       const wanted = Object.values(f.notify || {}).some(Boolean);
-      if (!wanted) continue;
+      if (!wanted || !isFollowing(f.level_id)) continue;
       try {
         const list = historyList(await window.aredl.getLevelHistory(f.level_id, f.mode || 'classic'));
         const since = f.lastSeenAt ? new Date(f.lastSeenAt) : new Date(0);
@@ -3117,9 +3189,8 @@ async function checkFollowed({ manual = false } = {}) {
       } catch (err) {
         if (manual) showToast(`Couldn't check ${f.name}: ${errMsg(err)}`);
       }
-      await sleep(400); // be gentle with the API
+      if (f !== due[due.length - 1]) await sleep(400); // be gentle with the API
     }
-    followLastChecked = new Date();
     await saveFollowing();
     if (added) {
       await saveFollowNotifs();
@@ -3152,15 +3223,18 @@ function renderFollowed() {
   const mine = state.following.filter(f => (f.mode || 'classic') === mode);
   $('#followCount').textContent = mine.length ? `(${mine.length})` : '';
   if (!mine.length) {
-    el.innerHTML = `<div class="state">You're not following any ${mode === 'platformer' ? 'platformer ' : ''}levels yet.</div>`;
+    el.innerHTML = `<div class="state">You're not following any ${mode === 'platformer' ? 'platformer ' : ''}levels yet. Right-click a level in the Demon List and choose Follow level.</div>`;
     return;
   }
-  const checked = followLastChecked ? `Last checked ${formatRelativeTime(followLastChecked)}` : 'Checking…';
+  const find = $('#followSearch').value.trim().toLowerCase(), order = $('#followSort').value;
+  const byPosition = (a, b) => (a.position ?? 1e9) - (b.position ?? 1e9) || NAME_COLLATOR.compare(a.name, b.name);
   const rows = mine.map(f => {
     const live = levelOf(mode, f.level_id);
     return { f, live, name: (live && live.name) || f.name || `Level ${f.level_id}`, position: live ? live.position : null, status: live ? levelStatusLabel(live) : '' };
-  }).sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9) || NAME_COLLATOR.compare(a.name, b.name));
-  el.innerHTML = `<div class="follow-checked">${escapeHtml(checked)} · ${followMinutes() > 0 ? `every ${followMinutes() === 1 ? 'minute' : followMinutes() + ' minutes'}` : 'only at startup'} while the app is running</div>` + rows.map(({ f, name, position, status }) => {
+  }).filter(r => !find || r.name.toLowerCase().includes(find))
+    .sort(order === 'name' ? (a, b) => NAME_COLLATOR.compare(a.name, b.name) : order === 'changed' ? (a, b) => new Date(b.f.lastChange || 0) - new Date(a.f.lastChange || 0) || byPosition(a, b) : byPosition);
+  drawFollowTimer();
+  el.innerHTML = rows.map(({ f, name, position, status }) => {
     const hasPos = position != null;
     return `<div class="follow-card" data-level-id="${escapeHtml(f.level_id)}">
       <div class="follow-head">
@@ -3191,12 +3265,15 @@ document.addEventListener('click', async (e) => {
   if (opt) {
     const f = state.following.find(x => String(x.level_id) === opt.dataset.followLevel);
     if (!f) return;
+    if (!Object.values(f.notify || {}).some(Boolean)) f.lastSeenAt = new Date().toISOString();
     f.notify = { ...(f.notify || {}), [opt.dataset.followOpt]: !(f.notify && f.notify[opt.dataset.followOpt]) };
     opt.classList.toggle('active', !!f.notify[opt.dataset.followOpt]);
     saveFollowing();
   }
 });
-$('#followCheckBtn').addEventListener('click', () => checkFollowed({ manual: true }));
+$('#followSearch').addEventListener('input', () => renderFollowed());
+$('#followSort').addEventListener('change', () => renderFollowed());
+$('#followCheckBtn').addEventListener('click', () => { restartFollowTimer(); checkFollowed({ manual: true }); }); // the countdown starts again
 
 // ---------------------------------------------------------------------------
 // Personal list - your own hardest-levels sheet
@@ -4014,6 +4091,7 @@ async function loadLeaderboard(page = lbState.page) {
     lbState.error = errMsg(failure);
   } else {
     lbState.data = data;
+    if (page !== lbState.page) $('.lb-scroll').scrollTop = 0; // a new page starts at its top
     lbState.page = page;
     const raw = $('#lbRawZone'); if (raw) raw.innerHTML = lbState.data ? rawDetails(`Full API response (${lbState.board === 'countries' ? 'countries' : 'players'}${lbState.board === 'players' ? `, ${Pure.LB_ORDERS.find(o => o[0] === lbState.order)[1].toLowerCase()}${lbState.country != null ? `, country ${lbState.country}` : ''}` : ''}, page ${page})`, lbState.data) : '';
   }
@@ -4026,6 +4104,8 @@ function renderLeaderboard() {
   const table = $('#lbTable');
   const d = lbState.data;
   lbSyncControls();
+  table.classList.toggle('loading', lbState.loading && !!d);
+  if (!d) { $('#lbPager').innerHTML = ''; $('#lbCount').textContent = ''; $('#lbInfo').textContent = ''; }
   if (lbState.loading && !d) { table.innerHTML = '<div class="state"><div class="spinner"></div>Loading…</div>'; return; }
   if (lbState.error && !d) { table.innerHTML = `<div class="state error">Couldn't load the leaderboard (${escapeHtml(lbState.error)}).</div>`; return; }
   if (!d) return;
@@ -4085,6 +4165,10 @@ function setLbBoard(value, { push = true } = {}) {
 }
 // The sorting and the country filter apply to the players board only: the sorting dropdown and the filter row are shown there and nowhere else.
 function lbSyncControls() {
+  // the list, board and sorting menus live in the panel under the title
+  const bar0 = document.getElementById('lbBar');
+  const menus = ['leaderboardMode', 'lbBoard', 'lbOrder'].map(id => document.getElementById(id)).filter(Boolean).map(el => el.closest('.dd') || el);
+  if (bar0 && menus.some(el => el.parentElement !== bar0)) bar0.prepend(...menus);
   const players = lbState.board === 'players';
   const order = document.getElementById('lbOrder');
   if (order) {
@@ -4151,12 +4235,6 @@ function renderLbPager(pages, per) {
   lbState.pages = pages;
 }
 
-// A flag that opens that country's page.
-function flagLinkHtml(code, size) {
-  const flag = countryFlagHtml(code, size);
-  if (code == null || code === '' || code === 0 || code === '0' || !flag) return flag;
-  return `<a href="#" class="flag-link" data-country="${escapeHtml(String(code))}" title="Open this country">${flag}</a>`;
-}
 
 // The countries board (/leaderboard/countries). Its columns come from the numbers each row carries.
 const COUNTRY_SKIP_KEYS = new Set(['rank', 'country', 'country_code', 'id', 'name', 'country_name', 'position']);
@@ -4173,12 +4251,12 @@ function renderCountriesBoard(d) {
   // numeric columns, taken from the first row that has them
   const sample = all.find(r => r && typeof r === 'object') || {};
   const cols = Object.entries(sample).filter(([k, v]) => typeof v === 'number' && !COUNTRY_SKIP_KEYS.has(k)).map(([k]) => k).slice(0, 6);
-  const grid = `grid-template-columns:72px minmax(220px,1.6fr) repeat(${Math.max(cols.length, 1)}, minmax(110px,1fr));`;
+  const grid = `grid-template-columns:56px minmax(150px,1.6fr) repeat(${Math.max(cols.length, 1)}, minmax(64px,1fr));`;
   // points are stored in tenths (like the players board); counts such as players or extremes are shown as they are
   const numCell = (k, v) => (/point/i.test(k) ? formatPoints(v) : Number(v).toLocaleString());
   const head = ['#', 'Country', ...cols.map(humanizeKey)];
   const body = rows.map((r, i) => {
-    const rank = r.rank ?? ((lbState.page - 1) * per + i + 1);
+    const rank = r.rank ?? ((lbState.page - 1) * per + all.indexOf(r) + 1); // its place, not its row among the search results
     const cls = rank === 1 ? ' rank1' : rank === 2 ? ' rank2' : rank === 3 ? ' rank3' : '';
     const code = codeOf(r);
     return `<div class="lb-row${cls}" style="${grid}">
@@ -4193,7 +4271,8 @@ function renderCountriesBoard(d) {
   table.innerHTML = `<div class="lb-row lb-head" style="${grid}">${head.map(t => `<span>${escapeHtml(t)}</span>`).join('')}</div>${body || '<div class="state">No countries match.</div>'}`;
   renderLbPager(pages, per);
 }
-$('#lbSearch').addEventListener('input', renderLeaderboard);
+let lbTyping = 0; // one redraw per frame however fast the typing
+$('#lbSearch').addEventListener('input', () => { cancelAnimationFrame(lbTyping); lbTyping = requestAnimationFrame(renderLeaderboard); });
 $('#lbCountryClear').addEventListener('click', () => setLbView({ country: null }));
 $('#lbRefreshBtn').addEventListener('click', () => loadLeaderboard(lbState.page));
 $('#lbPager').addEventListener('click', (e) => {
@@ -4877,7 +4956,7 @@ function shaderFrame(now) {
   // Settings is a long page of text: the backdrop holds still there as well (it still draws when something changes, and while one of the
   // backdrop sliders is being used, so the change can be seen)
   if (document.body.dataset.tab === 'settings' && !fading && !shader.dirty) { const a = document.activeElement; if (!(a && a.type === 'range' && /^(shader|bg)/.test(a.id))) return; }
-  if (now - shader.last < 40) return; // 25 frames a second is plenty for something this slow
+  if (!shader.dirty && now - shader.last < 40) return; // 25 frames a second is plenty for something this slow
   const dt = shader.last ? Math.min(0.2, (now - shader.last) / 1000) : 0;
   shader.last = now;
   shader.dirty = false;
@@ -5859,7 +5938,7 @@ function updateMiniBadge() {
   if (!d) { statusSet('video', null); return; }
   statusSet('video', videoChipSpec(d));
 }
-setInterval(updateVideoBar, 400);
+setInterval(() => { if (!document.hidden) updateVideoBar(); }, 400);
 function gddlText(level) { return level.gddl_tier != null ? fmtTier(level.gddl_tier) : '—'; }
 function enjText(level) { return level.edel_enjoyment != null ? Math.round(level.edel_enjoyment) + '%' : '—'; }
 
@@ -6383,9 +6462,6 @@ function markCurrentPublisher() { renderMultiCredits(); }
 // Everything in the summary that depends on the level currently being viewed:
 // its own stats, the individual numbers in brackets, which tags it has, and
 // which publisher is its own.
-function updateMultiViewedUi() {
-  morphPanel(updateMultiViewedUiNow);
-}
 function updateMultiViewedUiNow() {
   const level = viewedMultiLevel();
   if (!level || !document.querySelector('.multi-video-zone')) return;
@@ -6971,7 +7047,7 @@ class VideoDock {
     this.el = el; this.frame = el.querySelector('iframe');
     this.pageHostName = 'www.youtube.com'; this.triedNoCookie = false; this.pageArgs = { autoplay: !!autoplay, time: Number(time) || 0 };
     this.frame.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
-    this.frame.addEventListener('load', () => { this.heardAt = Date.now(); el.classList.add('ready'); this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
+    this.frame.addEventListener('load', () => { if (!el.querySelector('iframe').getAttribute('src')) return; el.classList.add('ready'); /* (an empty frame "loads" too) */ this.pagePost({ event: 'listening', id: 1, channel: 'widget' }); clearInterval(this.pingTimer); this.pingTimer = setInterval(() => this.pagePost({ event: 'listening', id: 1, channel: 'widget' }), 3000); });
     document.body.appendChild(el);
     setTimeout(() => el.classList.add('ready'), 4000); // (shown anyway if the page never reports being loaded)
     this.pageSrc();
@@ -6985,6 +7061,7 @@ class VideoDock {
     let d = data;
     if (typeof d === 'string') { try { d = JSON.parse(d); } catch { return; } }
     if (!d) return;
+    this.heardAt = Date.now(); // only a message from YouTube shows that the player really started
     let state = null, time = null;
     if (d.event === 'infoDelivery' && d.info) {
       if (typeof d.info.currentTime === 'number') time = d.info.currentTime;
@@ -7024,7 +7101,7 @@ class VideoDock {
       this.watchLoad(vid, autoplay, this.liveTime() || time, tries + 1);
       if (this.host === 'page') { this.pageLoad(vid, autoplay, this.liveTime() || time); if (tries === 1) { this.pageHostName = 'www.youtube-nocookie.com'; this.triedNoCookie = true; this.pageSrc(); } this.lastKey = ''; } // (the second try goes through YouTube’s other embed address)
       else window.aredl.playerLoad({
-        id: this.id, vid, time: this.liveTime() || time, autoplay: !!autoplay, title: this.title,
+        id: this.id, vid, rebuild: true, time: this.liveTime() || time, autoplay: !!autoplay, title: this.title,
         rootCss: document.documentElement.style.cssText, bodyCss: document.body.style.cssText, bodyClass: [...document.body.classList].filter(c => c !== 'nav-editing').join(' '),
       }).catch(() => {});
     }, tries ? 8000 : 7000);
@@ -7208,6 +7285,11 @@ class VideoDock {
   layout() {
     if (!this.vid || !docks.has(this)) return;
     if (this.standalone) return; // opened from a record or found for a level: it stays where it is until it is closed
+    if (window.viewFx?.resizing && this.mode === 'docked' && this.host !== 'page') { this.hide(); return; } // a separate video window trails a resize
+    if (window.viewFx?.holding) { // the Demon List is still sliding in
+      if (this.mode !== 'corner') { this.hide(); return; }
+      if (!this.manual && !this.auto) return;
+    }
     if (this.userHidden && this.mode !== 'docked') { // closed with “keep playing”: it stays out of sight until its page is showing again
       if (this.measure(0.04)) this.userHidden = false;
       else { if (this.mode !== 'hidden') this.hide(); return; }
@@ -7952,8 +8034,12 @@ function describeChange(entry, fallbackName) {
 let changelogPage = 1;
 let changelogEntries = [];
 let changelogHasMore = true;
+let changelogRun = 0, changelogBusy = false; // a newer load replaces an older one; "Load more" waits for its own
 
 async function loadChangelog(reset) {
+  if (!reset && changelogBusy) return;
+  const run = ++changelogRun;
+  changelogBusy = true;
   const el = $('#changelogState');
   holdUntilLoaded(el);
   if (reset) {
@@ -7967,17 +8053,24 @@ async function loadChangelog(reset) {
   el.innerHTML = '<div class="spinner"></div>Loading changelog…';
   try {
     const data = await window.aredl.getChangelog(changelogPage, tabModes.changelog);
+    if (run !== changelogRun) return; // the list was switched or refreshed meanwhile
     const list = Array.isArray(data) ? data : (data.data || []);
     if (reset && !list.length) throw new Error('Empty response');
-    changelogEntries = changelogEntries.concat(list);
+    // new changes push older ones onto the next page, so the same one can arrive twice
+    const seen = new Set(changelogEntries.map(e => JSON.stringify(e)));
+    changelogEntries = changelogEntries.concat(list.filter(e => !seen.has(JSON.stringify(e))));
     changelogHasMore = list.length >= CHANGELOG_PAGE_SIZE;
     state.changelogLoaded = true;
     el.style.display = 'none';
     renderChangelog();
     $('#changelogRawZone').innerHTML = `${rawDetails(`Full API response (${changelogEntries.length.toLocaleString()} entries loaded)`, changelogEntries)}`;
   } catch (err) {
+    if (run !== changelogRun) return;
+    if (!reset) changelogPage--; // ask for the same page again next time
     el.className = 'state error';
     el.innerHTML = `Couldn't load the changelog (${escapeHtml(errMsg(err))}).`;
+  } finally {
+    if (run === changelogRun) changelogBusy = false;
   }
 }
 
@@ -7986,7 +8079,16 @@ const CHANGE_LABELS = { movedtolegacy: 'Legacy' };
 
 function renderChangelog() {
   const typeKey = (entry) => String(actionTypeOf(entry) || '').toLowerCase();
-  const shown = changelogEntries.filter(e => !changelogFilter.size || changelogFilter.has(typeKey(e)));
+  const find = $('#changelogSearch').value.trim().toLowerCase();
+  const names = (e) => `${e.affected_level?.name || ''} ${actionDataOf(e)?.other_level?.name || ''}`.toLowerCase();
+  const shown = changelogEntries.filter(e => (!changelogFilter.size || changelogFilter.has(typeKey(e))) && (!find || names(e).includes(find)));
+  document.querySelectorAll('[data-changelog-filter]').forEach(b => { b.dataset.count = changelogEntries.filter(e => typeKey(e) === b.dataset.changelogFilter).length || ''; });
+  const dayName = (d) => {
+    if (!d) return 'Unknown date';
+    const days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 86400000);
+    return days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+  };
+  let lastDay = null;
 
   document.querySelectorAll('[data-changelog-filter]').forEach(b => b.classList.toggle('active', changelogFilter.has(b.dataset.changelogFilter)));
   $('#changelogLegend').classList.toggle('filtering', changelogFilter.size > 0);
@@ -7997,27 +8099,31 @@ function renderChangelog() {
     const hex = ACTION_COLORS[type] || '#8b8b93';
     const label = CHANGE_LABELS[type] || String(actionTypeOf(entry) || '—');
     const created = entryDate(entry);
-    return `<div class="change-entry" style="--c:${hex}">
+    const day = dayName(created), head = day !== lastDay ? `<div class="change-day">${escapeHtml(day)}</div>` : '';
+    lastDay = day;
+    return `${head}<div class="change-entry" style="--c:${hex}">
       <span class="change-type">${escapeHtml(label)}</span>
       <span class="change-main">${describeChange(entry)}</span>
       <span class="change-date">
-        ${created ? escapeHtml(created.toLocaleString()) : ''}
+        ${created ? escapeHtml(created.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })) : ''}
         ${created ? `<span class="rel">${escapeHtml(formatRelativeTime(created))}</span>` : ''}
       </span>
     </div>`;
   }).join('');
 
-  const info = changelogFilter.size
+  const info = changelogFilter.size || find
     ? `<div class="changelog-info">${shown.length ? `Showing ${shown.length.toLocaleString()} of ${changelogEntries.length.toLocaleString()} loaded entries` : `No matching entries in the ${changelogEntries.length.toLocaleString()} loaded so far`}</div>`
     : '';
   const loadMore = changelogHasMore ? `<button class="btn btn-ghost" id="loadMoreChangelog" style="margin-top:6px;">Load more</button>` : '';
   $('#changelogList').innerHTML = info + rows + loadMore;
   document.getElementById('loadMoreChangelog')?.addEventListener('click', () => {
+    if (changelogBusy) return;
     changelogPage++;
     loadChangelog(false);
   });
 }
 
+$('#changelogSearch').addEventListener('input', () => renderChangelog());
 // Clicking the coloured pills at the top filters the changelog by that kind of change.
 $('#changelogLegend').addEventListener('click', (e) => {
   if (e.target.closest('#changelogFilterClear')) { changelogFilter.clear(); renderChangelog(); return; }
@@ -8330,15 +8436,17 @@ function renderProfile(data, { isMe }) {
   state.profilePacks = packs;
   const createdLevels = levelsOf(pm).filter(l => String(l.publisher_id) === String(data.id));
   state.profileInfo = { data, isMe, mode: pm, completed: completedLevels, created: createdLevels, packs }; // for the profile card and Compare with me
-  const hardestLevel = completedLevels[0] || null;
-  const levelPoints = isMe ? completedLevels.reduce((sum, l) => sum + (l.points || 0), 0) : null;
+  const levelPoints = completedLevels.length ? completedLevels.reduce((sum, l) => sum + (l.points || 0), 0) : null;
+  const sent = (key) => [data[key], data.rank?.[key]].find(v => typeof v === 'number'); // points the site itself sends
 
   const rankObj = (data.rank && typeof data.rank === 'object') ? data.rank : null;
   const globalRankRows = [];
   const countryRankRows = [];
   if (rankObj) {
     Object.entries(rankObj).forEach(([k, v]) => {
-      const row = `<div class="profile-rank-row"><span>${escapeHtml(humanizeKey(k))}</span><span>#${escapeHtml(formatValue(v))}</span></div>`;
+      if (/points/i.test(k)) return; // shown above, not as a "#" rank
+      const isRank = /rank/i.test(k); // `extremes` is how many are completed, not a place
+      const row = `<div class="profile-rank-row"><span>${escapeHtml(isRank ? humanizeKey(k) : `${humanizeKey(k)} completed`)}</span><span>${isRank ? '#' : ''}${escapeHtml(formatValue(v))}</span></div>`;
       (k.toLowerCase().includes('country') ? countryRankRows : globalRankRows).push(row);
     });
   }
@@ -8355,8 +8463,8 @@ function renderProfile(data, { isMe }) {
           <p class="profile-bio">${data.description ? escapeHtml(data.description) : "This user hasn't provided a description yet."}</p>
           <div class="profile-point-trio">
             <div class="stat"><div class="stat-label">Level Points</div><div class="stat-value">${levelPoints != null ? formatPoints(levelPoints) : '—'}</div></div>
-            <div class="stat"><div class="stat-label">Total Points</div><div class="stat-value">${levelPoints != null ? formatPoints(levelPoints) : '—'}</div></div>
-            <div class="stat"><div class="stat-label">Pack Points</div><div class="stat-value">—</div></div>
+            <div class="stat"><div class="stat-label">Total Points</div><div class="stat-value">${(sent('total_points') ?? levelPoints) != null ? formatPoints(sent('total_points') ?? levelPoints) : '—'}</div></div>
+            <div class="stat"><div class="stat-label">Pack Points</div><div class="stat-value">${sent('pack_points') != null ? formatPoints(sent('pack_points')) : '—'}</div></div>
           </div>
           ${globalRankRows.length ? `<div class="profile-rank-section"><h4>🌐 Global Rankings</h4>${globalRankRows.join('')}</div>` : ''}
           ${countryRankRows.length ? `<div class="profile-rank-section"><h4>📍 Country Rankings</h4>${countryRankRows.join('')}</div>` : ''}
@@ -8597,6 +8705,7 @@ async function lookupProfile(id) {
   }
 }
 
+$('#profileLookup').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#profileLookupBtn').click(); });
 $('#profileLookupBtn').addEventListener('click', () => {
   const id = $('#profileLookup').value.trim();
   if (id) lookupProfile(id);
@@ -8756,6 +8865,7 @@ async function saveClearedNotifs() {
 }
 
 function bumpNotifBadge(n) {
+  if ($('#tab-notifications').classList.contains('active')) return;
   const badge = $('#notifBadge');
   badge.hidden = false;
   badge.textContent = (parseInt(badge.textContent || '0', 10) || 0) + n;
@@ -8801,6 +8911,7 @@ function linkLevelNames(text, hint) {
   if (!marks.length && hint && hint.id != null) html += ` <a href="#" class="level-link" data-jump="${escapeHtml(String(hint.id))}">Open level</a>`;
   return html;
 }
+let notifChip = '', notifShown = []; // the one kind being shown ('' = all), and the ids on screen
 function renderNotifications() {
   const el = $('#notifState');
   const api = notifAll.map((item, i) => ({ item, id: notifId(item, i) })).filter(n => !clearedNotifIds.has(n.id)).map(({ item, id }) => ({
@@ -8823,7 +8934,18 @@ function renderNotifications() {
   }));
   const all = [...followed, ...api].sort((a, b) => (b.date ? b.date.getTime() : 0) - (a.date ? a.date.getTime() : 0));
 
-  $('#notifClearAllBtn').hidden = !all.length;
+  const kindOf = (n) => String(n.type || 'other').toLowerCase();
+  const label = (k) => (k === 'failure' ? 'Failed' : k.charAt(0).toUpperCase() + k.slice(1));
+  const kinds = new Map();
+  all.forEach(n => kinds.set(kindOf(n), { n: (kinds.get(kindOf(n))?.n || 0) + 1, hex: n.hex || '#8b8b93' }));
+  if (notifChip && !kinds.has(notifChip)) notifChip = '';
+  const chip = (key, name, color, count) => `<button type="button" class="fav-chip${notifChip === key ? ' on' : ''}" data-chip="${escapeHtml(key)}" aria-pressed="${notifChip === key}" style="--c:${color}">${key ? '<i class="dot"></i>' : ''}${escapeHtml(name)}<span>${count}</span></button>`;
+  $('#notifChips').innerHTML = kinds.size < 2 ? '' : chip('', 'All', 'var(--accent)', all.length) + [...kinds].map(([k, v]) => chip(k, label(k), v.hex, v.n)).join('');
+  const shown = all.filter(n => !notifChip || kindOf(n) === notifChip);
+  notifShown = shown.map(n => n.id);
+  $('#notifCount').textContent = shown.length ? `(${shown.length})` : '';
+  $('#notifClearAllBtn').hidden = !shown.length;
+  disarmClear();
   if (!all.length) {
     $('#notifList').innerHTML = '';
     el.className = 'state';
@@ -8832,16 +8954,22 @@ function renderNotifications() {
     return;
   }
   el.style.display = 'none';
-  $('#notifList').innerHTML = all.map(n => `<div class="notif-item" style="--c:${n.hex || 'var(--accent)'}">
-      <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
-        <span>${linkLevelNames(n.text, { id: n.levelId, name: n.levelName })}</span>
-        <span class="notif-right">
-          ${n.type ? `<span class="tag" style="color:${n.hex};border-color:${n.hex};flex:none;">${escapeHtml(n.type)}</span>` : ''}
-          <button class="notif-clear" data-notif-clear="${escapeHtml(n.id)}" title="Clear this notification" aria-label="Clear this notification"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
-        </span>
-      </div>
-      ${n.date ? `<div class="date">${escapeHtml(n.date.toLocaleString())} · ${escapeHtml(formatRelativeTime(n.date))}</div>` : ''}
-    </div>`).join('');
+  let lastDay = null;
+  $('#notifList').innerHTML = shown.map(n => {
+    let day = 'Earlier';
+    if (n.date) {
+      const ago = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(n.date).setHours(0, 0, 0, 0)) / 86400000);
+      day = ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : n.date.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    }
+    const head = day !== lastDay ? `<div class="change-day">${escapeHtml(day)}</div>` : '';
+    lastDay = day;
+    return `${head}<div class="notif-item notif-row" style="--c:${n.hex || 'var(--accent)'}">
+      <span class="tag notif-kind">${escapeHtml(label(kindOf(n)))}</span>
+      <span class="notif-text">${linkLevelNames(n.text, { id: n.levelId, name: n.levelName })}</span>
+      <span class="date">${n.date ? `${escapeHtml(n.date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))}<br>${escapeHtml(formatRelativeTime(n.date))}` : ''}</span>
+      <button class="notif-clear" data-notif-clear="${escapeHtml(n.id)}" title="Clear this notification" aria-label="Clear this notification"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+    </div>`;
+  }).join('');
 }
 
 // The command palette reads the notifications quietly in the background (no badge reset, no spinner); opening the tab within
@@ -8914,22 +9042,37 @@ $('#notifList').addEventListener('click', (e) => {
   renderNotifications();
 });
 
+$('#notifChips').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-chip]');
+  if (c) { notifChip = c.dataset.chip; renderNotifications(); }
+});
+
+let clearArmed = null; // the first press only arms the button: clearing can't be undone
+function disarmClear() {
+  clearTimeout(clearArmed); clearArmed = null;
+  $('#notifClearAllBtn span').textContent = notifChip ? 'Clear these' : 'Clear all';
+}
 $('#notifClearAllBtn').addEventListener('click', () => {
   if (!clearedNotifIds) return;
-  notifAll.forEach((item, i) => clearedNotifIds.add(notifId(item, i)));
+  if (!clearArmed) {
+    clearArmed = setTimeout(disarmClear, 4000);
+    $('#notifClearAllBtn span').textContent = `Clear ${notifShown.length}? Press again`;
+    return;
+  }
+  const gone = new Set(notifShown);
+  gone.forEach(id => { if (!id.startsWith('f:')) clearedNotifIds.add(id); });
   saveClearedNotifs();
-  followNotifs = [];
+  followNotifs = followNotifs.filter(n => !gone.has(`f:${n.id}`));
   saveFollowNotifs();
   renderNotifications();
   showToast('Notifications cleared');
 });
 
 window.aredl.onNewNotifications(() => {
-  const badge = $('#notifBadge');
-  badge.hidden = false;
-  badge.textContent = (parseInt(badge.textContent || '0', 10) || 0) + 1;
   state.notifLoaded = false; // refetch next time the tab is opened
   notifPrefetch = null;
+  if ($('#tab-notifications').classList.contains('active')) loadNotifications();
+  else bumpNotifBadge(1);
 });
 
 // ---------------------------------------------------------------------------
@@ -8959,29 +9102,34 @@ function subLevelName(item) {
 function subStatus(item) { return item.status || item.state || 'pending'; }
 function subCreated(item) { return item.created_at || item.submitted_at || item.date || null; }
 function subUpdated(item) { return item.updated_at || item.last_changed || item.changed_at || subCreated(item); }
-function subQueuePosition(item) { return item.queue_position ?? item.position ?? item.rank ?? null; }
+function subQueuePosition(item) { return (item._queue ? Pure.queuePosition(item._queue) : null) ?? item.queue_position ?? null; }
 
 let submissionsData = [];
 let submissionsSorted = [];
 
 function submissionLevelPosition(item) {
   const levelId = subLevelId(item);
-  const level = levelId != null ? state.levels.find(l => String(l.level_id) === String(levelId)) : null;
+  const level = levelId != null ? levelOf(subMode(item), levelId) : null; // its own list, not the Demon List's
   return level && level.position != null ? level.position : 1e9;
 }
 
+const subStatusRank = (item) => (Pure.isWaitingSubmission(subStatus(item)) ? 0 : /accept|approv/i.test(subStatus(item)) ? 2 : 1);
+let subChip = '', subLoadRun = 0; // the one status shown ('' = all); the newest load wins
 function sortSubmissions(list, mode) {
   const arr = list.slice();
   if (mode === 'submitted') arr.sort((a, b) => new Date(subCreated(b) || 0) - new Date(subCreated(a) || 0));
   else if (mode === 'position') arr.sort((a, b) => (subQueuePosition(a) ?? 1e9) - (subQueuePosition(b) ?? 1e9));
-  else if (mode === 'status') arr.sort((a, b) => String(subStatus(a)).localeCompare(String(subStatus(b))) || (submissionLevelPosition(a) - submissionLevelPosition(b)));
+  else if (mode === 'status') arr.sort((a, b) => subStatusRank(a) - subStatusRank(b) || String(subStatus(a)).localeCompare(String(subStatus(b))) || (submissionLevelPosition(a) - submissionLevelPosition(b)));
   else arr.sort((a, b) => new Date(subUpdated(b) || 0) - new Date(subUpdated(a) || 0)); // 'changed' (default)
   return arr;
 }
 
 async function loadSubmissions() {
   const el = $('#submissionsState');
+  const run = ++subLoadRun;
   if (!state.signedIn) {
+    submissionsData = []; submissionsSorted = [];
+    $('#submissionsList').innerHTML = ''; $('#subChips').innerHTML = ''; $('#subCount').textContent = '';
     el.style.display = 'block';
     el.textContent = 'Sign in from Settings to see your submissions.';
     return;
@@ -8994,6 +9142,7 @@ async function loadSubmissions() {
     const wanted = modesFor(tabModes.submissions);
     await Promise.all(wanted.map(ensureLevels)); // names / positions come from the lists
     const parts = await Promise.all(wanted.map(m => window.aredl.getSubmissions(m).then(data => ({ m, data })).catch(error => ({ m, error }))));
+    if (run !== subLoadRun) return;
     if (parts.every(x => x.error)) throw parts[0].error; // in the All view one list failing still shows the other
     submissionsData = [];
     parts.forEach(({ m, data }) => {
@@ -9010,11 +9159,12 @@ async function loadSubmissions() {
     if (!submissionsData.length) {
       el.style.display = 'block';
       el.textContent = 'No submissions.';
-      $('#submissionsList').innerHTML = '';
+      $('#submissionsList').innerHTML = ''; $('#subChips').innerHTML = ''; $('#subCount').textContent = '';
       return;
     }
     renderSubmissions();
   } catch (err) {
+    if (run !== subLoadRun) return;
     el.className = 'state error';
     el.innerHTML = `Couldn't load submissions (${escapeHtml(errMsg(err))}).`;
   }
@@ -9023,7 +9173,15 @@ async function loadSubmissions() {
 // which list a submission belongs to (it's tagged when loaded; a single-list view knows anyway)
 const subMode = (item) => (item && item._mode) || (tabModes.submissions === 'all' ? 'classic' : tabModes.submissions);
 function renderSubmissions() {
-  submissionsSorted = sortSubmissions(submissionsData, $('#submissionsSortBy').value);
+  const counts = new Map();
+  submissionsData.forEach(x => counts.set(String(subStatus(x)), (counts.get(String(subStatus(x))) || 0) + 1));
+  if (subChip && !counts.has(subChip)) subChip = '';
+  const words = (t) => String(t).replace(/([a-z])([A-Z])/g, '$1 $2');
+  const chip = (key, label, color, n) => `<button type="button" class="fav-chip${subChip === key ? ' on' : ''}" data-chip="${escapeHtml(key)}" aria-pressed="${subChip === key}" style="--c:${color}">${key ? '<i class="dot"></i>' : ''}${escapeHtml(label)}<span>${n}</span></button>`;
+  $('#subChips').innerHTML = counts.size < 2 ? '' : chip('', 'All', 'var(--accent)', submissionsData.length)
+    + [...counts].map(([k, n]) => chip(k, words(k), SUBMISSION_STATUS_COLORS[k.toLowerCase()] || '#8b8b93', n)).join('');
+  submissionsSorted = sortSubmissions(submissionsData, $('#submissionsSortBy').value).filter(x => !subChip || String(subStatus(x)) === subChip);
+  $('#subCount').textContent = `(${submissionsSorted.length})`;
   state.openSubmissionKey = null; // the list is rebuilt with every card closed
   $('#submissionsList').innerHTML = submissionsSorted.map((item, i) => {
     const name = subLevelName(item);
@@ -9041,24 +9199,34 @@ function renderSubmissions() {
         <div class="submission-main">
           <strong>${positionPrefix}${escapeHtml(name)}${listedLevel ? `<button class="icon-tool sub-jump" data-jump="${escapeHtml(String(listedLevel.level_id))}" data-tip="Show in Demon List" aria-label="Show in Demon List"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M4 10h12M4 14h7"/></svg></button>` : ''}</strong>
           <div class="submission-meta">
-            <span class="tag status-tag">${escapeHtml(status)}</span>
+            <span class="tag status-tag">${escapeHtml(String(status).replace(/([a-z])([A-Z])/g, '$1 $2'))}</span>
             ${tabModes.submissions === 'all' && im === 'platformer' ? '<span class="tag">Platformer</span>' : ''}
-            <span class="tag" id="squeue-${i}">Queue …</span>
             ${Pure.isWaitingSubmission(status) ? `<span class="tag" id="seta-${i}">ETA …</span>` : ''}
             ${created ? `<span class="dim-inline">${escapeHtml(new Date(created).toLocaleDateString())} · ${escapeHtml(formatRelativeTime(new Date(created)))}</span>` : ''}
           </div>
+          ${/den|reject/i.test(status) && item.reviewer_notes ? `<div class="sub-reason">${escapeHtml(String(item.reviewer_notes))}</div>` : ''}
         </div>
+        ${Pure.isWaitingSubmission(status) ? `<div class="sub-queue" id="squeue-${i}"><b>…</b><small>in queue</small></div>` : ''}
         <svg class="sub-chevron" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 5 5-5"/></svg>
       </div>
       <div class="collapse" id="sub-collapse-${i}"><div class="collapse-inner"><div class="submission-body" id="sub-body-${i}"></div></div></div>
     </div>`;
   }).join('');
 
-  submissionsSorted.forEach((item, i) => {
+  const waits = submissionsSorted.map((item, i) => {
     attachSubmissionBg(item, i);
-    attachSubmissionQueue(item, i);
+    return attachSubmissionQueue(item, i);
+  });
+  // "Queue position" can only be sorted once the positions have arrived
+  const shown = submissionsSorted;
+  if ($('#submissionsSortBy').value === 'position') Promise.all(waits).then(() => {
+    if (shown === submissionsSorted && sortSubmissions(shown, 'position').some((x, i) => x !== shown[i])) renderSubmissions();
   });
 }
+$('#subChips').addEventListener('click', (e) => {
+  const c = e.target.closest('[data-chip]');
+  if (c) { subChip = c.dataset.chip; renderSubmissions(); }
+});
 
 // Confirmed endpoint: GET /aredl/submissions/{submissionID}/queue
 // The ETA of a submission that is still waiting: the server's own, when its answer has one; otherwise worked out from how fast the place has moved while
@@ -9072,13 +9240,16 @@ async function attachSubmissionQueue(item, i) {
   const id = item.id ?? item.submission_id ?? item.submissionId;
   const el = document.getElementById(`squeue-${i}`);
   const etaEl = () => document.getElementById(`seta-${i}`);
+  if (!Pure.isWaitingSubmission(subStatus(item))) return; // finished ones have no place in the queue
   if (id == null) { el?.remove(); etaEl()?.remove(); return; }
   try {
-    const data = await window.aredl.getSubmissionQueue(id, subMode(item));
+    const data = item._queue || await window.aredl.getSubmissionQueue(id, subMode(item));
+    Object.defineProperty(item, '_queue', { value: data, writable: true, configurable: true });
+    if (submissionsSorted[i] !== item) return;
     const pos = Pure.queuePosition(data);
     const el2 = document.getElementById(`squeue-${i}`);
     if (!el2) return;
-    if (pos != null) el2.textContent = `Queue #${pos}`;
+    if (pos != null) el2.innerHTML = `<b>#${escapeHtml(String(pos))}</b><small>in queue</small>`;
     else el2.remove();
     const eta = etaEl();
     if (!eta) return;
@@ -9203,7 +9374,12 @@ function loadSubmissionBody(i, opts = {}) {
   const slot = body.querySelector('.video-slot');
   if (slot) {
     const title = subLevelName(item);
-    const onReturn = () => { showTab('submissions'); setOpenSubmission(i); document.getElementById(`sub-${i}`)?.scrollIntoView({ block: 'center' }); };
+    const onReturn = () => { // found again by the submission itself: sorting or filtering may have moved it
+      showTab('submissions');
+      if (!submissionsSorted.includes(item)) { subChip = ''; renderSubmissions(); }
+      const j = submissionsSorted.indexOf(item);
+      if (j >= 0) { setOpenSubmission(j); document.getElementById(`sub-${j}`)?.scrollIntoView({ block: 'center' }); }
+    };
     dockPlay({ vid: slot.dataset.vid, slot, title, onReturn, autoplay: !!opts.autoplay });
   }
 }

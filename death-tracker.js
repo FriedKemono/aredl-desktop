@@ -23,6 +23,13 @@ const MOD_ID = 'elohmrow.death_tracker';
 const MAX_FILE = 24 * 1024 * 1024, MAX_SESSIONS = 400, MAX_ENTRIES = 60000;
 const isLevelId = (id) => /^\d{1,10}$/.test(String(id));
 
+// Is the mod itself there? Its save folder stays behind after uninstalling, so only Geode's package beside the game counts.
+function modPresent(program, platform = process.platform) {
+  if (typeof program !== 'string' || !program) return false;
+  const base = platform === 'darwin' ? path.join(program, 'Contents') : path.dirname(program);
+  return fs.existsSync(path.join(base, 'geode', 'mods', `${MOD_ID}.geode`));
+}
+
 // the mod's folder inside each place the game keeps its data
 function modFolders(gdDirs) {
   return [...new Set((gdDirs || []).filter(d => typeof d === 'string' && d).map(d => path.join(d, 'geode', 'mods', MOD_ID)))];
@@ -137,4 +144,4 @@ function readLevel(levelsDir, id) {
   };
 }
 
-module.exports = { MOD_ID, modFolders, inspect, listLevels, readLevel, aggregate, isLevelId, UNITS_PER_PERCENT };
+module.exports = { MOD_ID, modPresent, modFolders, inspect, listLevels, readLevel, aggregate, isLevelId, UNITS_PER_PERCENT };

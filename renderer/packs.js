@@ -14,7 +14,8 @@
   const packIndex = { classic: null, platformer: null };    // level id -> [pack]
   const levelPacksCache = new Map();                          // level id -> [pack] (from the small per-level request)
   const levelPacksRaw = new Map();                            // level id -> the response itself (shown when raw responses are on)
-  const state = { query: '', error: null };
+  const page = { query: '', tier: '', html: null };
+  const haystacks = new WeakMap(); // pack -> the text a search looks through, built once
 
   const esc = (v) => escapeHtml(v);
   const tiersOf = (d) => (Array.isArray(d) ? d : (d && Array.isArray(d.tiers) ? d.tiers : [])).slice().sort((a, b) => (a.placement ?? 1e9) - (b.placement ?? 1e9));
@@ -30,13 +31,14 @@
     packIndex[mode] = idx;
   }
 
+  const fresh = (c) => Date.now() - c.at < TTL_MS && c.signedIn === state.signedIn;
   function ensureTiers(mode, { force = false } = {}) {
     const c = tiersCache[mode];
-    if (!force && c && Date.now() - c.at < TTL_MS) return Promise.resolve(c.tiers);
+    if (!force && c && fresh(c)) return Promise.resolve(c.tiers);
     if (tiersLoading[mode]) return tiersLoading[mode];
     tiersLoading[mode] = window.aredl.getPackTiers(mode).then(d => {
       const tiers = tiersOf(d);
-      tiersCache[mode] = { at: Date.now(), tiers, raw: d };
+      tiersCache[mode] = { at: Date.now(), signedIn: state.signedIn, tiers, raw: d };
       buildIndex(mode, tiers);
       return tiers;
     }).finally(() => { tiersLoading[mode] = null; });
@@ -197,13 +199,21 @@
     if (!list) return;
     const tiers = cachedTiers(mode);
     if (!tiers) return;
-    const terms = (state.query || '').toLowerCase().split(/\s+/).filter(Boolean);
-    const matches = (p, t) => !terms.length || terms.every(w => `${p.name} ${t.name} ${(p.levels || []).map(l => l.name).join(' ')}`.toLowerCase().includes(w));
-    let total = 0, shown = 0;
+    const terms = page.query.toLowerCase().split(/\s+/).filter(Boolean);
+    const text = (p, t) => { let v = haystacks.get(p); if (v == null) haystacks.set(p, v = `${p.name} ${t.name} ${(p.levels || []).map(l => l.name).join(' ')}`.toLowerCase()); return v; };
+    const all = tiers.flatMap(t => t.packs || []);
+    const known = (p) => (p.levels || []).some(l => typeof l.completed_by_user === 'boolean');
+    const beaten = (p) => (p.levels || []).length > 0 && p.levels.every(l => l.completed_by_user === true);
+    const anyKnown = all.some(known), filled = tiers.filter(t => (t.packs || []).length);
+    if (page.tier && !(page.tier === 'unbeaten' ? anyKnown : filled.some(t => String(t.id) === page.tier))) page.tier = '';
+    const chip = (key, name, color, n) => `<button type="button" class="fav-chip${page.tier === key ? ' on' : ''}" data-chip="${esc(key)}" aria-pressed="${page.tier === key}" style="--c:${esc(color)}">${key ? '<i class="dot"></i>' : ''}${esc(name)}<span>${n}</span></button>`;
+    document.getElementById('packsChips').innerHTML = !all.length ? '' : chip('', 'All', 'var(--accent)', all.length)
+      + (anyKnown ? chip('unbeaten', 'Not finished', '#94a3b8', all.filter(p => !beaten(p)).length) : '')
+      + filled.map(t => chip(String(t.id), t.name, t.color || '#94a3b8', t.packs.length)).join('');
+    let shown = 0;
     const html = tiers.map(t => {
-      const packs = (t.packs || []);
-      total += packs.length;
-      const hit = packs.filter(p => matches(p, t));
+      if (page.tier && page.tier !== 'unbeaten' && page.tier !== String(t.id)) return '';
+      const hit = (t.packs || []).filter(p => (page.tier !== 'unbeaten' || !beaten(p)) && terms.every(w => text(p, t).includes(w)));
       shown += hit.length;
       if (!hit.length) return '';
       return `<section class="pack-tier-block"${t.color ? ` style="--pack-bg:${esc(t.color)};"` : ''}>
@@ -211,20 +221,38 @@
         <div class="pack-grid">${hit.map(p => packCardHtml(p, t, mode)).join('')}</div>
       </section>`;
     }).join('');
-    list.innerHTML = html;
-    count.textContent = total ? (terms.length ? `${shown} of ${total}` : String(total)) : '';
-    stateEl.textContent = !total ? 'No packs yet.' : (shown ? '' : 'No packs match that search.');
+    if (html !== page.html) list.innerHTML = page.html = html;
+    const done = all.filter(beaten).length;
+    count.textContent = !all.length ? '' : shown !== all.length ? `${shown} of ${all.length}` : anyKnown ? `${done}/${all.length} finished` : String(all.length);
+    stateEl.textContent = !all.length ? 'No packs yet.' : (shown ? '' : 'No packs match.');
     stateEl.style.display = stateEl.textContent ? '' : 'none';
   }
+  function clearPage() {
+    document.getElementById('packsList').innerHTML = document.getElementById('packsChips').innerHTML = document.getElementById('packsRawZone').innerHTML = '';
+    document.getElementById('packsCount').textContent = '';
+    page.html = null;
+  }
+  let loadRun = 0, shownMode = null; // the newest load wins; the other list's packs are never left on screen
   async function loadPacksPage({ force = false } = {}) {
-    const mode = tabModes.packs || 'classic';
+    const mode = tabModes.packs || 'classic', run = ++loadRun;
     const stateEl = document.getElementById('packsState');
     if (!stateEl) return;
-    const showRaw = () => { const z = document.getElementById('packsRawZone'); const raw = rawTiers(mode); if (z) z.innerHTML = raw ? rawDetails(`Full API response (${(cachedTiers(mode) || []).reduce((n, t) => n + (t.packs || []).length, 0)} packs)`, raw) : ''; };
-    if (!force && cachedTiers(mode)) { renderPacksPage(); showRaw(); return; } // already here: no request
-    stateEl.style.display = ''; stateEl.textContent = 'Loading packs…';
-    try { await ensureTiers(mode, { force }); renderPacksPage(); showRaw(); }
-    catch { stateEl.style.display = ''; stateEl.textContent = 'The packs couldn’t be loaded. Press Refresh to try again.'; }
+    if (shownMode !== mode) { clearPage(); shownMode = mode; }
+    const draw = () => {
+      renderPacksPage();
+      const raw = rawTiers(mode);
+      document.getElementById('packsRawZone').innerHTML = raw ? rawDetails(`Full API response (${mode})`, raw) : '';
+    };
+    const c = tiersCache[mode];
+    if (c && c.signedIn !== state.signedIn) { tiersCache[mode] = null; packIndex[mode] = null; clearPage(); }
+    if (cachedTiers(mode)) draw();
+    if (!force && tiersCache[mode] && fresh(tiersCache[mode])) return;
+    if (!cachedTiers(mode)) { stateEl.style.display = ''; stateEl.textContent = 'Loading packs…'; }
+    try { await ensureTiers(mode, { force }); if (run === loadRun) draw(); }
+    catch {
+      if (run !== loadRun) return;
+      stateEl.style.display = ''; stateEl.textContent = 'The packs couldn’t be loaded. Press Refresh to try again.';
+    }
   }
   window.loadPacksPage = loadPacksPage;
   // for the command palette: the pack lists of both modes are loaded quietly (one request each, shared with the Packs tab) and searched here
@@ -242,7 +270,15 @@
 
   // the page's controls
   addModeSelect('packs', () => loadPacksPage());
-  document.getElementById('packsSearch').addEventListener('input', (e) => { state.query = e.target.value; renderPacksPage(); });
+  let typing = 0;
+  document.getElementById('packsSearch').addEventListener('input', (e) => {
+    page.query = e.target.value;
+    cancelAnimationFrame(typing); typing = requestAnimationFrame(renderPacksPage);
+  });
+  document.getElementById('packsChips').addEventListener('click', (e) => {
+    const c = e.target.closest('[data-chip]');
+    if (c) { page.tier = c.dataset.chip; renderPacksPage(); }
+  });
   document.getElementById('packsRefreshBtn').addEventListener('click', () => loadPacksPage({ force: true }));
   document.getElementById('packsList').addEventListener('keydown', (e) => {
     const c = e.target.closest('.pack-card');

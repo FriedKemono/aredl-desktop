@@ -17,7 +17,6 @@ const crypto = require('crypto');
 
 const SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
-const FORMAT = 1;
 let builtin = {};
 try { builtin = require('./drive-config'); } catch { /* no built-in client: it can be entered in Settings */ }
 // drive-config.local.js is git-ignored, so a client ID and secret kept there are never committed

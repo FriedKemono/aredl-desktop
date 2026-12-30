@@ -75,6 +75,40 @@
     const old = c.querySelector('.pl-day-row'); if (old) old.replaceWith(dayBox(n));
     if (focus) { const b = c.querySelector(focus); if (b && !b.disabled) b.focus(); }
   }
+  // ---- Death Tracker: read only. It never adds a day, it just says whether the latest session has one ----
+  const tracked = new Map(); // level id -> promise of the mod's data; read again each time Notes is opened
+  const trackerOf = (id) => { if (!tracked.has(String(id))) tracked.set(String(id), window.aredl.dtLevel(id).catch(() => null)); return tracked.get(String(id)); };
+  const lastSession = (d) => (d?.sessions || []).reduce((best, x) => ((x.last || x.start) > (best ? best.last || best.start : 0) ? x : best), null);
+  const loggedOn = (n, date) => [n.lastPlusAt, ...(n.history || []).filter(h => h.d > 0).map(h => h.at)].some(at => at && new Date(at).toDateString() === date.toDateString());
+  const duration = (secs) => (secs >= 3600 ? `${Math.floor(secs / 3600)}h ${Math.floor(secs / 60) % 60}m` : `${Math.floor(secs / 60)}m`);
+  const stat = (label, value) => { const d = el('div', 'pl-dt-stat'); d.append(el('span', null, label), el('b', null, value)); return d; };
+  const badge = (logged) => el('span', `pl-dt-badge${logged ? ' ok' : ''}`, logged ? 'Logged' : 'Not logged');
+  async function paintTracker(n, into) {
+    const d = await trackerOf(n.level_id), ses = lastSession(d);
+    if (!d) { into.replaceChildren(); return null; }
+    const at = ses ? new Date((ses.last || ses.start) * 1000) : null;
+    const bests = d.general?.newBests || [], time = ses?.agg?.playtime?.general;
+    into.replaceChildren(
+      stat('Last session', at ? `${dateText(at)} ${clock(at)}` : 'None yet'),
+      stat('Played', time ? duration(time.f0 + time.runs) : '—'),
+      stat('Attempts', (d.attempts || 0).toLocaleString('en-GB')),
+      stat('Best', bests.length ? `${Math.max(...bests)}%` : '—'),
+      ...(at ? [badge(loggedOn(n, at))] : []),
+    );
+    return at ? { n, at } : null;
+  }
+  // the newest session of all the noted levels, above the cards
+  async function paintLast(banner, results) {
+    const newest = (await Promise.all(results)).filter(Boolean).sort((a, b) => b.at - a.at)[0];
+    if (!banner.isConnected) return;
+    if (!newest) {
+      const s = await window.aredl.dtStatus().catch(() => null);
+      banner.replaceChildren(...(s?.installed ? [stat('Last session', 'No sessions for these levels yet')] : [])); // without the mod there is no panel at all
+      return;
+    }
+    banner.replaceChildren(stat('Last session', formatRelativeTime(newest.at)), stat('Level', nameOf(newest.n)), stat('When', `${dateText(newest.at)} ${clock(newest.at)}`), badge(loggedOn(newest.n, newest.at)));
+  }
+
   function card(n) {
     const c = el('div', 'fx-stat-sec pl-note'); c.dataset.noteKey = keyOf(n);
     const head = el('div', 'pl-note-head'), a = el('a', 'level-link', nameOf(n)); a.href = '#'; a.dataset.jump = String(n.level_id);
@@ -83,7 +117,7 @@
     const rm = el('button', 'fx-x pl-note-remove'); rm.type = 'button'; rm.innerHTML = ICON_X; rm.setAttribute('aria-label', `Remove the notes for ${nameOf(n)}`); rm.dataset.tip = 'Remove this level from Notes'; rm.dataset.remove = '1';
     head.appendChild(rm);
     const ta = el('textarea', 'fx-textarea pl-note-text'); ta.rows = 4; ta.maxLength = MAX_TEXT; ta.placeholder = 'Notes…'; ta.value = n.text || ''; ta.setAttribute('aria-label', `Notes for ${nameOf(n)}`);
-    c.append(head, ta, dayBox(n));
+    c.append(head, el('div', 'pl-dt'), ta, dayBox(n));
     return c;
   }
   const find = (key) => notes.find(n => keyOf(n) === key);
@@ -97,7 +131,12 @@
     const act = el('div', 'fx-stat-actions'), add = el('button', 'btn small-btn', '+ Add note'); add.type = 'button'; add.id = 'plNotesAdd'; act.appendChild(add); head.appendChild(act); box.appendChild(head);
     const list = notes.filter(n => n.mode === mode).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     if (!list.length) { box.appendChild(el('div', 'state', `No ${mode === 'platformer' ? 'platformer ' : ''}notes yet. Press + Add note to choose a level, then write notes and count days under it.`)); }
-    else { const wrap = el('div', 'pl-notes-list'); list.forEach(n => wrap.appendChild(card(n))); box.appendChild(wrap); }
+    else {
+      const banner = el('div', 'pl-dt pl-dt-banner'), wrap = el('div', 'pl-notes-list'), results = [];
+      list.forEach(n => { const c = card(n); wrap.appendChild(c); results.push(paintTracker(n, c.querySelector('.pl-dt'))); });
+      box.append(banner, wrap);
+      paintLast(banner, results);
+    }
     if (tab) tab.scrollTop = keep;
   }
 
@@ -128,7 +167,7 @@
         if (!ok) return;
       }
       n = find(key); if (!n) return;
-      const at = isoNow(); n.days = Math.min(99999, n.days + 1); n.lastPlusAt = n.lastAt = at; Pure.addNoteClick(n, 1, at);
+      const at = isoNow(); n.days = Math.min(99999, (n.days || 0) + 1); n.lastPlusAt = n.lastAt = at; Pure.addNoteClick(n, 1, at);
     } else {
       if (n.days <= 0) return;
       const ok = await fx.confirm({ title: 'Remove a day?', body: `Take one day off “${nameOf(n)}”? The counter goes from ${n.days} to ${n.days - 1}.`, confirmLabel: 'Remove a day' });
@@ -139,6 +178,8 @@
     n.updatedAt = isoNow();
     await flush();
     refreshDay(key);
+    const banner = document.querySelector('#plNotes .pl-dt-banner'), c = cardOf(key); // "Logged" may have changed
+    if (c && banner) { await paintTracker(n, c.querySelector('.pl-dt')); paintLast(banner, notes.filter(x => x.mode === tabModes.personal).map(x => paintTracker(x, cardOf(keyOf(x))?.querySelector('.pl-dt') || el('div')))); }
   }
 
   fx.showNotes = function showNotes(want) {
@@ -147,9 +188,10 @@
     document.getElementById('tab-personal').classList.toggle('notes-mode', on);
     document.getElementById('plNotes').hidden = !on;
     document.getElementById('plNotesBtn').classList.toggle('active', on);
-    if (on) load().then(() => { if (on) render(); });
+    if (on) { tracked.clear(); load().then(() => { if (on) render(); }); }
   };
   document.getElementById('plNotesBtn').addEventListener('click', () => fx.showNotes());
+  document.getElementById('plListBtn').addEventListener('click', () => { fx.showNotes(false); fx.showStats(false); });
 
   const box = document.getElementById('plNotes');
   box.addEventListener('click', (e) => {

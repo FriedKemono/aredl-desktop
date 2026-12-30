@@ -522,7 +522,7 @@
   function paletteActions() {
     const tabs = [...document.querySelectorAll('.nav-btn[data-tab]')].map(b => ({ id: b.dataset.tab, label: (b.textContent || '').trim() })).filter(t => t.label);
     const items = tabs.map(t => ({ kind: 'Go to', label: t.label, hint: `Opens the ${t.label} tab`, keys: `open ${t.label} tab`, run: () => showTab(t.id) }));
-    items.push({ kind: 'Action', label: 'Discord messages', hint: 'Opens the message editor · Notifications tab', keys: 'discord webhook dm direct message bot notifications', run: () => { showTab('notifications'); fx.openWebhook(); } });
+    items.push({ kind: 'Action', label: 'Discord messages', hint: 'Settings › Discord bot', keys: 'discord webhook dm direct message bot notifications', run: () => { showTab('notifications'); fx.openWebhook(); } });
     items.push(
       { kind: 'Action', onlyWhenSearching: true, label: `API responses: ${appSettings.showRaw ? 'on' : 'off'}`, hint: `Click to turn the raw API response boxes ${appSettings.showRaw ? 'off' : 'on'}`, keys: 'show hide toggle turn on off raw api responses json debug developer', run: () => { const on = !appSettings.showRaw; setSetting('showRaw', on); applyRawVisibility(); showToast(on ? 'API responses are shown' : 'API responses are hidden'); } },
       // switches: each runs the real checkbox of its setting, so it does exactly what the checkbox does
@@ -702,15 +702,16 @@
       if (shown < items.length) list.appendChild(el('div', 'palette-more', `▾ ${plural(items.length - shown, 'more result')} · keep going down to see them`));
       markSel();
     };
+    const move = () => (sel < list.querySelectorAll('.palette-row').length ? markSel() : draw()); // rows are only rebuilt to show more of them
     const run = (it) => { const typed = input.value; m.close(); try { it.run(); } catch (err) { showToast(`That didn't work: ${errMsg(err)}`); return; } if (FLASH_KINDS.has(it.kind)) flashFound(typed); };
     const refresh = (keep) => { const was = keep && sel > 0 ? items[sel] : null; items = paletteSearch(input.value); const at = was ? items.findIndex(x => x.kind === was.kind && x.label === was.label && x.hint === was.hint) : -1; if (at >= 0) sel = at; else { sel = 0; shown = PAGE; } draw(); };
     input.addEventListener('input', () => { shown = PAGE; refresh(); });
     list.addEventListener('scroll', () => { if (shown < items.length && list.scrollTop + list.clientHeight >= list.scrollHeight - 4) { shown = Math.min(items.length, shown + PAGE); const top = list.scrollTop; draw(); list.scrollTop = top; } });
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); draw(); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); draw(); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); sel = Math.min(items.length - 1, sel + 1); move(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); sel = Math.max(0, sel - 1); move(); }
       else if (e.key === 'Enter' && items[sel]) { e.preventDefault(); run(items[sel]); }
-      else if (e.key === 'Tab' && items.length) { e.preventDefault(); sel = (sel + (e.shiftKey ? -1 : 1) + items.length) % items.length; draw(); } // Tab goes down the options (Shift+Tab up), round again at the ends
+      else if (e.key === 'Tab' && items.length) { e.preventDefault(); sel = (sel + (e.shiftKey ? -1 : 1) + items.length) % items.length; move(); } // Tab goes down the options (Shift+Tab up), round again at the ends
     });
     if (start) input.value = start;
     refresh(); setTimeout(() => { input.focus(); if (start) input.select(); }, 20);
@@ -1161,7 +1162,6 @@
   const lvlLink = (x) => { const id = x.e.level_id ?? x.r.id, a = el('a', 'level-link', sName(x)); if (id != null) { a.href = '#'; a.dataset.jump = String(id); } return a; };
   const rich = (...parts) => { const s = el('span'); parts.forEach(p => s.appendChild(p instanceof Node ? p : document.createTextNode(String(p)))); return s; };
   const put = (parent, v) => { if (v instanceof Node) parent.appendChild(v); else parent.textContent = v; };
-  const appendIf = (parent, node) => { if (node) parent.appendChild(node); };
   const noteIf = (cond, text) => (cond ? el('div', 'fx-note small', text) : null);
   const copyMark = (node, text) => { node.classList.add('fx-copy'); if (text != null) node.dataset.copy = text; node.dataset.tip = node.dataset.tip || 'Click to copy'; return node; };
 

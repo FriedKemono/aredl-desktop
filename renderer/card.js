@@ -357,7 +357,7 @@
     const sorted = [...info.completed].sort((a, b) => (a.position ?? 1e9) - (b.position ?? 1e9));
     const points = info.completed.reduce((s, l) => s + (l.points || 0), 0);
     const ranks = [];
-    if (data.rank && typeof data.rank === 'object') Object.entries(data.rank).forEach(([k, v]) => { if (v != null && v !== '') ranks.push({ label: humanizeKey(k), value: `#${formatValue(v)}`, country: k.toLowerCase().includes('country') }); });
+    if (data.rank && typeof data.rank === 'object') Object.entries(data.rank).forEach(([k, v]) => { if (v != null && v !== '') ranks.push({ label: /rank/i.test(k) ? humanizeKey(k) : `${humanizeKey(k)} completed`, value: `${/rank/i.test(k) ? '#' : ''}${formatValue(v)}`, country: k.toLowerCase().includes('country') }); });
     const clan = data.clan ? (typeof data.clan === 'string' ? data.clan : (data.clan.name || '')) : '';
     return {
       name, initials: name.slice(0, 2).toUpperCase(), avatarImg, flagImg: flagImg || null, clan, mode: info.mode,

@@ -797,40 +797,68 @@
   }
 
   // Discord webhook messages (Components V2). The main process sends what buildWebhook returns; the editor's preview draws the same object.
-  const HOOK_TYPES = { newLevel: 'New level', follow: 'Followed level', account: 'AREDL notification' };
-  const HOOK_VARS = ['level', 'position', 'level_id', 'mode', 'type', 'change', 'points', 'gddl', 'nlw', 'edel', 'link', 'date', 'time'];
-  const hookDefault = (color, title, body) => ({ on: true, color, title, body, above: '', footer: '{type} • {date}', picture: 'large', divider: true, button: true, buttonLabel: 'Open on AREDL' });
-  const HOOK_DEFAULTS = {
-    newLevel: hookDefault('#4ade80', 'New level: {level}', '**{level}** was added at **#{position}** on the {mode} list.'),
-    follow: hookDefault('#facc15', '{level}', '{change}\nNow at **#{position}**.'),
-    account: { ...hookDefault('#3b82f6', 'AREDL notification', '{change}'), on: false, picture: 'none', button: false },
+  // Each notification is a rule: what sets it off (its kind), an optional range of places, and its own message.
+  const rule = (group, label, color, title, body, more = {}) => ({ group, label, color, title, body, ...more });
+  const list = { range: true, hasMode: true };
+  const HOOK_KINDS = {
+    placed: rule('List', 'Level placed', '#4ade80', 'New on the list: {level}', '**{level}** was placed at **#{position}** ({mode}).', list),
+    raised: rule('List', 'Level moves up', '#22c55e', '{level} moved up', '**#{old_position}** → **#{position}**', list),
+    lowered: rule('List', 'Level moves down', '#f87171', '{level} moved down', '**#{old_position}** → **#{position}**', list),
+    swapped: rule('List', 'Levels swapped', '#fb923c', '{level}', '{change}', list),
+    removed: rule('List', 'Level removed', '#991b1b', '{level} was removed', '{change}', list),
+    legacy: rule('List', 'Moved to legacy', '#9a3412', '{level} moved to legacy', '{change}', list),
+    subAccepted: rule('Submissions', 'Submission accepted', '#4ade80', 'Accepted: {level}', 'Your leaderboard rank: **#{old_rank}** → **#{rank}**'),
+    subDenied: rule('Submissions', 'Submission denied', '#f87171', 'Denied: {level}', '{reason}'),
+    subConsideration: rule('Submissions', 'Under consideration', '#94a3b8', '{level}', '{change}'),
+    subQueue: rule('Submissions', 'Queue position reached', '#facc15', '{level}', 'You are **#{queue}** in the queue.', { queueLimit: true }),
+    followed: rule('Other', 'Followed level changes', '#facc15', '{level}', '{change}\nNow at **#{position}**.'),
+    account: rule('Other', 'AREDL notification', '#3b82f6', 'AREDL notification', '{change}', { plain: true }),
   };
+  const HOOK_TYPES = Object.fromEntries(Object.entries(HOOK_KINDS).map(([k, v]) => [k, v.label]));
+  const HOOK_VARS = ['level', 'position', 'old_position', 'rank', 'old_rank', 'queue', 'status', 'reason', 'level_id', 'mode', 'type', 'change', 'points', 'gddl', 'nlw', 'edel', 'link', 'date', 'time'];
+  function hookRule(kind, from) {
+    const d = HOOK_KINDS[kind], t = from || {}, s = (x, y, n) => (typeof x === 'string' ? x.slice(0, n) : y), b = (x, y) => (typeof x === 'boolean' ? x : y);
+    const place = (v) => (Number.isInteger(+v) && +v > 0 ? +v : null);
+    return {
+      id: /^[\w-]{1,24}$/.test(t.id) ? t.id : `${kind}-${Math.random().toString(36).slice(2, 8)}`, kind, on: b(t.on, true),
+      from: place(t.from), to: place(t.to) ?? (d.queueLimit ? 10 : null), mode: ['classic', 'platformer'].includes(t.mode) ? t.mode : 'any',
+      color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : d.color, autoColor: b(t.autoColor, true),
+      above: s(t.above, '', 400), title: s(t.title, d.title, 256), body: s(t.body, d.body, 2900), footer: s(t.footer, '{type} • {date}', 400),
+      picture: t.picture === 'none' || (t.picture == null && d.plain) ? 'none' : 'large', divider: b(t.divider, true), button: b(t.button, !d.plain), buttonLabel: s(t.buttonLabel, 'Open on AREDL', 80),
+    };
+  }
   function cleanWebhook(v) {
     const o = v && typeof v === 'object' ? v : {}, s = (x, d, n) => (typeof x === 'string' ? x.slice(0, n) : d), b = (x, d) => (typeof x === 'boolean' ? x : d);
-    const out = { on: b(o.on, false), commands: b(o.commands, false), method: o.method === 'dm' ? 'dm' : 'webhook', userId: /^\d{17,20}$/.test(o.userId) ? o.userId : '', pings: b(o.pings, false), name: s(o.name, 'AREDL', 80), avatar: s(o.avatar, '', 500), types: {} };
-    for (const k of Object.keys(HOOK_DEFAULTS)) {
-      const d = HOOK_DEFAULTS[k], t = (o.types && o.types[k]) || {};
-      out.types[k] = {
-        on: b(t.on, d.on), color: /^#[0-9a-f]{6}$/i.test(t.color) ? t.color : d.color,
-        above: s(t.above, d.above, 400), title: s(t.title, d.title, 256), body: s(t.body, d.body, 2900), footer: s(t.footer, d.footer, 400),
-        picture: t.picture === 'thumb' ? 'large' : ['none', 'large'].includes(t.picture) ? t.picture : d.picture, // (square 'thumb' pictures are gone)
-        autoColor: b(t.autoColor, true),
-        divider: b(t.divider, d.divider), button: b(t.button, d.button), buttonLabel: s(t.buttonLabel, d.buttonLabel, 80),
-      };
-    }
-    return out;
+    const old = o.types || {}; // settings saved before there were rules
+    const rules = Array.isArray(o.rules) ? o.rules : [['placed', old.newLevel], ['followed', old.follow], ['account', old.account]]
+      .filter(([k, t]) => (t ? t.on !== false : k !== 'account')).map(([k, t]) => ({ ...t, id: k, kind: k }));
+    return {
+      on: b(o.on, false), commands: b(o.commands, false), method: o.method === 'dm' ? 'dm' : 'webhook', userId: /^\d{17,20}$/.test(o.userId) ? o.userId : '',
+      pings: b(o.pings, false), name: s(o.name, 'AREDL', 80), avatar: s(o.avatar, '', 500),
+      rules: rules.filter(r => r && Object.hasOwn(HOOK_KINDS, r.kind)).slice(0, 30).map(r => hookRule(r.kind, r)),
+    };
   }
-  function webhookVars(type, level, mode, change, now = Date.now()) {
+  // does this thing that happened set the rule off?
+  function ruleMatches(r, e) {
+    if (!r.on || r.kind !== e.kind) return false;
+    const kind = HOOK_KINDS[r.kind];
+    if (kind.queueLimit) return e.queue <= r.to && !(e.previousQueue <= r.to);
+    if (kind.hasMode && r.mode !== 'any' && r.mode !== (e.mode || 'classic')) return false;
+    if (!kind.range || (r.from == null && r.to == null)) return true;
+    return [e.position, e.oldPosition].some(p => p != null && p >= (r.from || 1) && p <= (r.to || Infinity));
+  }
+  function webhookVars(type, level, mode, change, extra = {}, now = Date.now()) {
     const l = level || {}, has = (x) => (x == null || x === '' ? '—' : String(x)), id = /^\d+$/.test(String(l.level_id)) ? String(l.level_id) : '';
     return {
+      old_position: has(extra.old_position), rank: has(extra.rank), old_rank: has(extra.old_rank), queue: has(extra.queue), status: has(extra.status), reason: has(extra.reason),
       level: has(l.name), position: has(l.position), level_id: id || '—', mode: mode === 'platformer' ? 'Platformer' : 'Classic', type: HOOK_TYPES[type] || '', change: change || '',
       points: typeof l.points === 'number' ? String(l.points / 10) : '—', gddl: has(l.gddl_tier), nlw: has(l.nlw_tier), edel: has(l.edel_enjoyment),
       link: `https://aredl.net/${mode === 'platformer' ? 'platformer/' : ''}list${id ? `/${id}` : ''}`,
       date: `<t:${Math.floor(now / 1000)}:d>`, time: `<t:${Math.floor(now / 1000)}:R>`,
     };
   }
-  function buildWebhook(config, type, vars) {
-    const c = cleanWebhook(config), t = c.types[type];
+  function buildWebhook(config, t, vars) {
+    const c = cleanWebhook(config);
     // values from outside can't add formatting or pings; the link and the time stay as they are
     const safe = (k, v) => (k === 'link' || k === 'time' || k === 'date' ? v : String(v).replace(/[\\*_~`|[\]]/g, '\\$&').replace(/([@<])/g, '$1\u200b'));
     const fill = (str, n, raw) => str.replace(/\{(\w+)\}/g, (m, k) => (HOOK_VARS.includes(k) ? (raw ? String(vars[k]) : safe(k, vars[k])) : m)).trim().slice(0, n);
@@ -842,7 +870,7 @@
     if (t.picture !== 'none' && /^\d+$/.test(vars.level_id)) box.push({ type: 12, items: [{ media: { url: picture } }] });
     if (footer) { if (t.divider && box.length) box.push({ type: 14 }); box.push(text(`-# ${footer}`)); }
     if (t.button && t.buttonLabel.trim()) box.push({ type: 1, components: [{ type: 2, style: 5, label: fill(t.buttonLabel, 80, true), url: vars.link }] });
-    if (!box.length) box.push(text(title || HOOK_TYPES[type]));
+    if (!box.length) box.push(text(title || HOOK_TYPES[t.kind]));
     const out = { flags: 32768, allowed_mentions: { parse: c.pings ? ['everyone', 'roles', 'users'] : [] }, components: [...(above ? [text(above)] : []), { type: 17, accent_color: parseInt(t.color.slice(1), 16), components: box }] };
     if (c.name.trim()) out.username = c.name.trim();
     if (/^https:\/\/\S+$/.test(c.avatar)) out.avatar_url = c.avatar;
@@ -875,5 +903,5 @@
     }).filter(x => x.score).sort((a, b) => b.score - a.score || (a.level.position ?? 1e9) - (b.level.position ?? 1e9)).slice(0, limit).map(x => x.level);
   }
 
-  return { fuzzyLevels, HOOK_TYPES, HOOK_VARS, HOOK_DEFAULTS, cleanWebhook, webhookVars, buildWebhook, LB_ORDERS, RANK_SORTINGS, RANK_SOURCES, deathRates, rankSeries, rankScale, leaderboardRank, leaderboardScore, whatIfScore, clockText, vizBands, vizLevel, vizDetectRange, vizEaseRange, VIZ_RANGES, CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission, queueTotal, queuePosition, serverEta, addQueueSample, queueEta, formatEta, isWaitingSubmission, TAG_ROWS, TAG_ORDER, tagNames, normalizeTags, gdSongLink, NOTE_HISTORY_MAX, addNoteClick, tagInfoOf, tagInfoList, tagInfoVersion, loadTagInfo, matchRange, EXTRA_DEFAULT, cleanExtra, extraCount, levelExtraOk };
+  return { fuzzyLevels, HOOK_KINDS, hookRule, ruleMatches, HOOK_TYPES, HOOK_VARS, cleanWebhook, webhookVars, buildWebhook, LB_ORDERS, RANK_SORTINGS, RANK_SOURCES, deathRates, rankSeries, rankScale, leaderboardRank, leaderboardScore, whatIfScore, clockText, vizBands, vizLevel, vizDetectRange, vizEaseRange, VIZ_RANGES, CappedMap, peakPerMinute, palettePlacement, pickAwayDock, toAccelerator, newLevelsFrom, describeNewLevels, describeFollowNotices, groupNotifications, parseReleaseNotes, CARD_DEFAULTS, CARD_KINDS, CARD_BLUR, CARD_RANGES, CARD_PRESETS, cleanCardOptions, wrapLines, LEVEL_TOOL_IDS, GD_LENGTHS, GD_OBJECT_CAP, GD_RATES, gdRateOf, parseGdLevel, describeGdLevel, formatGdCount, matchDividers, pairChips, formatGdVersion, formatEditorTime, MOD_MENUS, SUBMISSION_DEVICES, SUBMISSION_LIMITS, isWebUrl, checkSubmission, queueTotal, queuePosition, serverEta, addQueueSample, queueEta, formatEta, isWaitingSubmission, TAG_ROWS, TAG_ORDER, tagNames, normalizeTags, gdSongLink, NOTE_HISTORY_MAX, addNoteClick, tagInfoOf, tagInfoList, tagInfoVersion, loadTagInfo, matchRange, EXTRA_DEFAULT, cleanExtra, extraCount, levelExtraOk };
 });

@@ -131,7 +131,7 @@ exports.create = (app) => {
     return level ? box(BLUE, text(`## ${md(level.name)}`), ...(await banner(mode, level)), row(button(`open:${mode}:${id}`, 'Level details'))) : box(BLUE, text('That level isn’t on the list any more.'));
   }
   async function optionsView(codes) {
-    const found = (await Promise.all(codes.split(',').map(async c => ({ mode: modeFrom(c), l: await find1(modeFrom(c), c.slice(1)) })))).filter(x => x.l);
+    const found = (await Promise.all([...new Set(codes.split(','))].map(async c => ({ mode: modeFrom(c), l: await find1(modeFrom(c), c.slice(1)) })))).filter(x => x.l);
     if (!found.length) return box(BLUE, text('Those levels aren’t on the list any more.'));
     return box(BLUE, text('## Level options'), row({ type: 3, custom_id: 'optpick', placeholder: 'Choose a level…', options: found.map(x => ({ label: `#${x.l.position ?? '—'} ${x.l.name}`.slice(0, 100), value: `${x.mode}:${x.l.level_id}` })) }));
   }
@@ -369,7 +369,7 @@ exports.create = (app) => {
     const r = await app.make({ kind: 'mark', mode, target: id, ...change });
     if (!r.mark) return box(BLUE, text(r.error || 'The app window has to be running for this.'));
     const { fav, lists } = r.mark, followed = app.following().some(f => String(f.level_id) === String(id));
-    const favName = FAVS.find(f => f[0] === fav)?.[1], inLists = lists.filter(l => l.has).map(l => md(l.name)).join(', ');
+    const favName = FAVS.find(f => f[0] === fav)?.[1] || (fav !== 'none' ? 'Completed' : ''), inLists = lists.filter(l => l.has).map(l => md(l.name)).join(', ');
     const menu = [];
     if (show === 'fav') menu.push(row({ type: 3, custom_id: `favset:${mode}:${id}`, placeholder: 'Favourite as…', options: [...FAVS, ...(favName ? [['none', 'Remove from favourites']] : [])].map(([value, label]) => ({ value, label, default: value === fav })) }));
     if (show === 'list') {
@@ -508,7 +508,8 @@ exports.create = (app) => {
       else if (kind === 'setpriv') { app.setPrivate(i.data.values[0] === 'private'); components = settingsView('Saved. New replies use this.'); }
       else components = await view(i);
     } catch { components = box(BLUE, text('The app couldn’t get that information.')); }
-    const sent = await edit(i, { flags: 32768, allowed_mentions: { parse: [] }, components: await paint(components) });
+    let sent = await edit(i, { flags: 32768, allowed_mentions: { parse: [] }, components: await paint(components) });
+    if (!sent.ok) sent = await edit(i, { flags: 32768, components: box(BLUE, text('Discord didn’t accept that message. Try the command again.')) });
     await keep(session, typeOf(components), sent.reply);
   }
   return { list, handle };

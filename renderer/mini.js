@@ -35,8 +35,8 @@
     const start = Number(d.time) > 1 ? `&start=${Math.floor(Number(d.time))}` : '';
     frame.src = `https://${host}/embed/${encodeURIComponent(vid)}?origin=${encodeURIComponent(location.origin)}${d.autoplay ? '&autoplay=1' : ''}${start}&enablejsapi=1`;
   }
-  frame.addEventListener('load', () => { if (initArgs && initArgs.kind !== 'youtube') { setTimeout(reveal, 600); return; } setTimeout(reveal, 900); // (YouTube normally reports sooner)
-    listen(); clearInterval(pingTimer); pingTimer = setInterval(listen, 3000); });
+  frame.addEventListener('load', () => { clearInterval(pingTimer); if (initArgs && initArgs.kind !== 'youtube') { setTimeout(reveal, 600); return; } setTimeout(reveal, 900); // (YouTube normally reports sooner)
+    listen(); pingTimer = setInterval(listen, 3000); });
   api.onCmd((c) => command(c.func, c.args));
 
   // YouTube reports where it is and whether it plays, once we've said we're listening; the app is told (the moment about once a second)
@@ -141,8 +141,9 @@
   function go() {
     void dock.offsetWidth; // the start position is in place before the move begins
     let done = false;
-    const end = () => { if (done) return; done = true; api.glideDone(); };
-    dock.addEventListener('transitionend', (e) => { if (e.target === dock && e.propertyName === 'transform') end(); });
+    const moved = (e) => { if (e.target === dock && e.propertyName === 'transform') end(); };
+    const end = () => { if (done) return; done = true; dock.removeEventListener('transitionend', moved); api.glideDone(); };
+    dock.addEventListener('transitionend', moved);
     setTimeout(end, glideMs + 250);
     dock.classList.toggle('docked', glideToDocked); // the shadow and border of the corner player fade in or out over the move
     dock.classList.add('run');

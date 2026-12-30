@@ -26,6 +26,8 @@
   const EASE = 'cubic-bezier(.2,.8,.2,1)';
   const T = { move: 340, out: 150, in: 240, inDelay: 100, enter: 260, exit: 180 };
   let depth = 0; // a change made inside another change is part of it
+  let stopRunning = null, lastRun = 0; // the animation still playing, and when the last change was made
+  const crisp = (v) => Math.round(v * (window.devicePixelRatio || 1)) / (window.devicePixelRatio || 1); // whole screen pixels, so 1px lines stay 1px
 
   const norm = (s) => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
   const rectOf = (el) => { const r = el.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height }; };
@@ -153,7 +155,7 @@
     };
     const glide = (a, dx, dy, scale) => {
       if (a.inline) return; // (a line of text cannot be moved, only faded)
-      const from = `translate(${dx}px, ${dy}px)${scale && scale !== 1 ? ` scale(${scale})` : ''}`;
+      const from = `translate(${crisp(dx)}px, ${crisp(dy)}px)${scale && scale !== 1 ? ` scale(${scale})` : ''}`;
       if (scale && scale !== 1) { // (the origin is set on the element: it cannot be added to like a transform)
         const prev = a.el.style.transformOrigin;
         a.el.style.transformOrigin = '0 0';
@@ -191,7 +193,7 @@
       const rows = after.list.filter(r => r.role === 'row' && r.parent === grid.key);
       if (!rows.length) return;
       const lines = [];
-      const line = (x, row, from, fade, out) => {
+      const line = (x, row, from, fade) => {
         const el = document.createElement('i');
         el.className = 'fx-div';
         el.style.left = `${x - grid.rect.l - grid.el.clientLeft}px`;
@@ -199,16 +201,17 @@
         el.style.height = `${row.rect.h}px`;
         grid.el.appendChild(el);
         lines.push(el);
-        const frames = [{ transform: `translateX(${from}px)`, opacity: out ? 1 : (fade ? 0 : 1) }, { transform: out ? `translateX(${out.to}px)` : 'translateX(0px)', opacity: out ? 0 : 1 }];
+        const at = x - grid.rect.l - grid.el.clientLeft;
+        const frames = [{ left: `${crisp(at + from)}px`, opacity: fade ? 0 : 1 }, { left: `${crisp(at)}px`, opacity: 1 }];
         play(el, frames, { duration: T.move, easing: EASE, fill: 'backwards' });
       };
       rows.forEach((ra) => {
         const rb = gridBefore ? before.map.get(ra.key) : null;
-        if (!rb || rb.parent !== gridBefore.key) { ra.xs.forEach(x => line(x, ra, 0, true, null)); return; } // a new row: its dividers fade in
+        if (!rb || rb.parent !== gridBefore.key) { ra.xs.forEach(x => line(x, ra, 0, true)); return; } // a new row: its dividers fade in
         const oldXs = rb.xs.map(x => x - gridBefore.rect.l), newXs = ra.xs.map(x => x - grid.rect.l);
         const m = window.Pure.matchDividers(oldXs, newXs);
-        m.pairs.forEach(([i, j]) => line(ra.xs[j], ra, oldXs[i] - newXs[j], false, null));
-        m.enter.forEach(({ index, from }) => line(ra.xs[index], ra, from == null ? 0 : from - newXs[index], true, null));
+        m.pairs.forEach(([i, j]) => line(ra.xs[j], ra, oldXs[i] - newXs[j], false));
+        m.enter.forEach(({ index, from }) => line(ra.xs[index], ra, from == null ? 0 : from - newXs[index], true));
         m.exit.forEach(({ index, to }) => { // an old divider with no partner: slides into the closest new one and fades there
           const x = oldXs[index];
           const el = document.createElement('i');
@@ -218,7 +221,7 @@
           el.style.height = `${ra.rect.h}px`;
           grid.el.appendChild(el);
           lines.push(el);
-          play(el, [{ transform: 'translateX(0px)', opacity: 1 }, { transform: `translateX(${to == null ? 0 : to - x}px)`, opacity: 0 }], { duration: T.move, easing: EASE, fill: 'forwards' });
+          play(el, [{ left: `${crisp(x - grid.el.clientLeft)}px`, opacity: 1 }, { left: `${crisp((to == null ? x : to) - grid.el.clientLeft)}px`, opacity: 0 }], { duration: T.move, easing: EASE, fill: 'forwards' });
         });
       });
       grid.el._fxDivs = (grid.el._fxDivs || 0) + 1;
@@ -294,6 +297,7 @@
     if (!anims.length && !cleanups.length) return;
     let finished = false;
     const finish = () => { if (finished) return; finished = true; cleanups.forEach((fn) => { try { fn(); } catch { /* it is only a picture */ } }); };
+    stopRunning = () => { anims.forEach(a => { try { a.cancel(); } catch { /* already over */ } }); finish(); };
     Promise.all(anims.map(a => a.finished.catch(() => {}))).then(finish);
     setTimeout(finish, 1500);
   }
@@ -308,7 +312,11 @@
       return;
     }
     let before = null;
-    try { before = snapshot(root, opts.ghosts !== false); } catch (err) { console.warn('[panel-fx]', err); before = null; }
+    const rapid = performance.now() - lastRun < 160;
+    lastRun = performance.now();
+    try { before = snapshot(root, opts.ghosts !== false && !rapid); } catch (err) { console.warn('[panel-fx]', err); before = null; }
+    // (measured first, mid-movement, so the new animation starts from what is on screen)
+    if (stopRunning) { stopRunning(); stopRunning = null; }
     depth++;
     try { mutate(); } finally { depth--; }
     if (!before) return;

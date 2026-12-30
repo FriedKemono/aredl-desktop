@@ -103,3 +103,14 @@ test('ids that could leave the levels folder, and levels that do not exist, give
   assert.equal(D.readLevel('', '1642022'), null);
   assert.equal(D.isLevelId('12a'), false);
 });
+
+test('the mod counts as installed only with its package beside the game', () => {
+  const game = fs.mkdtempSync(path.join(os.tmpdir(), 'gd-'));
+  const program = path.join(game, 'GeometryDash.exe');
+  assert.equal(D.modPresent(program, 'win32'), false);
+  fs.mkdirSync(path.join(game, 'geode', 'mods'), { recursive: true });
+  fs.writeFileSync(path.join(game, 'geode', 'mods', `${D.MOD_ID}.geode`), '');
+  assert.equal(D.modPresent(program, 'win32'), true);
+  assert.equal(D.modPresent('', 'win32'), false);
+  fs.rmSync(game, { recursive: true, force: true });
+});
