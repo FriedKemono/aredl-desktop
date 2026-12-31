@@ -9,6 +9,27 @@
 // ---------------------------------------------------------------------------
 const APP_RELEASES = [
   {
+    version: '1.4.5',
+    date: '31-12-2026',
+    title: 'Notes archive and run checks',
+    items: [
+      ['new', 'Levels in Notes can be archived, keeping their notes, days and history.', 'Notes archive'],
+      ['new', 'Runs recorded in Death Tracker get a green check and skull, and are marked in its window.', 'Run checks'],
+      ['new', 'Completed levels have a Validity column for your submission and Death Tracker.', 'Validity'],
+      ['improved', 'The Personal list no longer has a Physics column. Physics is still saved with each entry.', 'Personal list columns'],
+      ['fixed', '“Watch on YouTube” in the video player opens YouTube in the browser.', 'Watch on YouTube'],
+    ],
+  },
+  {
+    version: '1.4.4',
+    date: '31-12-2026',
+    title: 'Installs',
+    items: [
+      ['new', 'Settings › Installs installs, updates, fixes and uninstalls the Quick Launch mod from GitHub.', 'Installs', 'installs'],
+      ['new', 'An Open button on levels and profiles starts Geometry Dash on that page. It needs the Quick Launch mod.', 'Open button'],
+    ],
+  },
+  {
     version: '1.4.3',
     date: '30-12-2026',
     title: 'Page animations',
@@ -17,6 +38,10 @@ const APP_RELEASES = [
       ['improved', 'The Demon List filters open in a window that can be dragged around the app.', 'Filter window', 'more-filters'],
       ['fixed', 'Resizing the window no longer makes the Shader backdrop flash or a docked video trail behind.', 'Window resizing'],
       ['fixed', 'Profile and profile cards show completed extremes as a count, not a rank.', 'Extremes count'],
+      ['new', 'The song menu can save the original song as a file.', 'Original song download'],
+      ['improved', 'The song menu keeps its nong list for 6 hours after it was last opened.', 'Song menu'],
+      ['improved', 'Records come in one by one as they load.', 'Records'],
+      ['improved', 'Pack cards come in as a diagonal wave.', 'Packs'],
     ],
   },
   {

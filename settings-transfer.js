@@ -242,7 +242,7 @@ const CLEAN = {
     if (!isObj(n) || !idOk(n.level_id)) return null;
     const days = Number.isFinite(n.days) ? Math.min(99999, Math.max(0, Math.round(n.days))) : 0;
     return {
-      level_id: n.level_id, mode: modeOf(n.mode), name: str(n.name, 200), text: str(n.text, 20000), days,
+      level_id: n.level_id, mode: modeOf(n.mode), name: str(n.name, 200), text: str(n.text, 20000), days, ...(n.archived === true ? { archived: true } : {}),
       lastAt: isoOr(n.lastAt, null), lastPlusAt: isoOr(n.lastPlusAt, null), createdAt: isoOr(n.createdAt, null), updatedAt: isoOr(n.updatedAt, null),
       history: (Array.isArray(n.history) ? n.history.slice(-Pure.NOTE_HISTORY_MAX * 2) : [])
         .map(h => (isObj(h) && typeof h.at === 'string' && !Number.isNaN(Date.parse(h.at)) && (h.d === 1 || h.d === -1)

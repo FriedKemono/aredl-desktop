@@ -1788,9 +1788,9 @@ body.no-motion *,body.no-motion *::before,body.no-motion *::after{
 /* =====================================================================
    Personal list
    ===================================================================== */
-.pl-table{min-width:1800px;}
+.pl-table{min-width:1668px;}
 .pl-row{
-  grid-template-columns:92px minmax(220px,1.8fr) 156px 76px 108px 96px 96px 112px 112px 118px 88px 108px 116px 88px;
+  grid-template-columns:92px minmax(120px,1.4fr) 156px 76px 108px 96px 96px 112px 112px 88px 108px 116px 88px 88px;
   padding:14px 20px;
 }
 
@@ -1963,9 +1963,9 @@ body.nav-editing .titlebar-title{display:none;}
 .pl-section-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 4px 8px;}
 .pl-section-bar .pl-section-title{margin:0;}
 #plProgress .pl-row{
-  grid-template-columns:92px minmax(220px,1.8fr) 156px 76px 108px 96px 96px 112px 118px 88px 108px 116px 88px;
+  grid-template-columns:92px minmax(120px,1.4fr) 156px 76px 108px 96px 96px 112px 88px 108px 116px 88px;
 }
-#plProgress{min-width:1670px;}
+#plProgress{min-width:1538px;}
 .lb-pager{flex-wrap:wrap;}
 .lb-page-info{display:flex;align-items:center;gap:8px;}
 .lb-page-input{
@@ -3719,3 +3719,21 @@ body[data-tab]:not([data-tab="list"]) #tagFilterCollapse{display:none;}
 body.no-motion #tagFilterCollapse.open,body.lite #tagFilterCollapse.open{animation:none;}
 body.lite #tagFilterCollapse .tag-filter-panel{box-shadow:none;}
 @media (prefers-reduced-motion:reduce){#tagFilterCollapse.open{animation:none;}}
+
+/* Installs: the confirmation lists what changes and the risks on separate lines */
+.confirm-text{white-space:pre-line;}
+
+/* Open (in Geometry Dash): the right end of a level title */
+.title-open{float:right;margin-left:auto;flex:none;}
+
+/* Personal list: Validity checks, the run check, the green skull and the marked Death Tracker run */
+.pl-check{width:18px;height:18px;flex:none;vertical-align:-4px;margin-right:4px;fill:rgba(34,197,94,.18);stroke:#22c55e;stroke-width:1.7;}
+.pl-check path{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;}
+.pl-check.wait{fill:rgba(234,179,8,.18);stroke:#eab308;}
+.pl-check.none{fill:none;stroke:var(--text-dim);opacity:.45;}
+.pl-validity{display:flex;justify-content:center;gap:4px;}
+.icon-tool.dt-has, .icon-tool.dt-has svg{color:#22c55e;}
+.fx-dt-row.hit{box-shadow:inset 0 0 0 1px #22c55e;background:rgba(34,197,94,.18);}
+.fx-dt-row.hit .fx-dt-pct{color:#22c55e;}
+.pl-note-head .pl-note-archive{margin-left:auto;flex:none;}
+.pl-note-head .pl-note-archive + .fx-x{margin-left:0;}

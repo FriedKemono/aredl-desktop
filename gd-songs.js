@@ -269,4 +269,4 @@ function installSong({ dir, id, srcFile, backupDir, label }) {
   return { target, replaced: existed };
 }
 
-module.exports = { MAX_SONG_ID, BACKUP_DIR_NAME, STEAM_APP_ID, GAME_PROGRAM_NAME, isSongId, candidateFolders, inspectFolder, detectFolder, audioKind, isMp3File, safeFileName, gameRunning, isGameProgram, parseLibraryFolders, parseInstallDir, findGame, snapshot, snapshotInfo, restoreSnapshot, installSong };
+module.exports = { steamRegistryPath, MAX_SONG_ID, BACKUP_DIR_NAME, STEAM_APP_ID, GAME_PROGRAM_NAME, isSongId, candidateFolders, inspectFolder, detectFolder, audioKind, isMp3File, safeFileName, gameRunning, isGameProgram, parseLibraryFolders, parseInstallDir, findGame, snapshot, snapshotInfo, restoreSnapshot, installSong };

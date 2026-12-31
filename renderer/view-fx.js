@@ -38,10 +38,17 @@
 
   function play(items, scope = page, step = STEP) {
     const now = performance.now();
+    // Pack cards come in as a diagonal wave: down the first column, each row following on to the side, sliding in from the right.
+    const cards = items.filter(el => el.matches('.pack-card')).map(el => ({ el, r: el.getBoundingClientRect() }));
+    const places = (side) => [...new Set(cards.map(c => Math.round(c.r[side])))].sort((a, b) => a - b);
+    const rows = places('top'), cols = places('left');
+    const wave = new Map(cards.map(c => { const col = cols.indexOf(Math.round(c.r.left)); return [c.el, { col, delay: rows.indexOf(Math.round(c.r.top)) * 45 + col * 70 }]; }));
     items.forEach(el => {
       // a redrawn list row is the same row even when its classes have changed
       const key = el.dataset.levelId ? `row:${el.dataset.levelId}` : `${el.tagName}|${el.id}|${el.className}|${el.textContent.slice(0, 120)}`;
       let at = scope.started.get(key);
+      const card = wave.get(el);
+      if (at === undefined && card) { at = now + card.delay; scope.started.set(key, at); }
       if (at === undefined) {
         at = Math.min(Math.max(now, scope.next), now + (step === STEP ? MAX_STEPS : 40) * step);
         scope.next = at + step;
@@ -51,7 +58,7 @@
       // A video stays where it is (its player is placed over it), so it only fades.
       const still = !window.viewFx.holding && (el.matches('.video-slot') || el.querySelector('.video-slot'));
       const a = el.animate(
-        [{ opacity: 0, ...(still ? {} : { translate: '0 9px' }) }, { opacity: 1, ...(still ? {} : { translate: '0 0' }) }],
+        [{ opacity: 0, ...(still ? {} : { translate: card && card.col ? '18px 0' : '0 9px' }) }, { opacity: 1, ...(still ? {} : { translate: '0 0' }) }],
         { duration: DURATION, delay: at - now, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'backwards' });
       running.set(el, a);
       a.onfinish = a.oncancel = () => { if (running.get(el) === a) running.delete(el); };
@@ -78,6 +85,19 @@
   });
   document.querySelectorAll('section.tab').forEach(tab =>
     observer.observe(tab, { childList: true, subtree: true, attributeFilter: ['hidden'], attributeOldValue: true }));
+
+  // Records arrive after their level does: rows that fill an empty or loading list come in one by one, however long it took.
+  const records = document.getElementById('recordsList');
+  if (records) {
+    let had = !!records.querySelector('.record-row');
+    new MutationObserver(() => {
+      const items = [...records.querySelectorAll('.record-row')];
+      const fresh = !had && items.length;
+      had = !!items.length;
+      if (!fresh || off() || moving(items[0])) return;
+      play(items.filter(el => { const r = el.getBoundingClientRect(); return r.height && r.top < innerHeight; }), { started: new Map(), next: 0 });
+    }).observe(records, { childList: true });
+  }
 
   addEventListener('click', e => { if (e.target.closest?.(SWITCHERS)) begin(false); else stop(); }, true);
   addEventListener('keydown', e => { if (e.key === 'Enter') begin(false); else if (e.key.startsWith('Arrow')) stop(); }, true);

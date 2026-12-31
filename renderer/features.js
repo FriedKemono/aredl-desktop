@@ -1696,6 +1696,23 @@
   // ==========================================================================
   let dtIds = new Set(), dtAt = 0, dtBusy = false;
   fx.dtHas = (id) => id != null && dtIds.has(String(id)); // the skull buttons only exist for levels the mod has data for
+  // which runs a level has, read in the background (again after a minute); the list is drawn again only when that changed
+  const dtRunsOf = new Map(); let dtDraw = null;
+  fx.dtInfo = (id) => {
+    if (!fx.dtHas(id)) return null;
+    const c = dtRunsOf.get(String(id)) || { at: 0, sig: '', data: null };
+    if (Date.now() - c.at > 60000) {
+      c.at = Date.now(); dtRunsOf.set(String(id), c);
+      window.aredl.dtLevel(String(id)).then((d) => {
+        const g = d && d.general, runs = g ? g.runs.map(([a, b]) => `${a}-${b}`) : [], f0 = g ? Object.keys(g.f0).map(Number) : [];
+        const sig = `${runs}|${f0}`;
+        if (sig === c.sig) return;
+        c.sig = sig; c.data = { runs: new Set(runs), f0: new Set(f0) };
+        clearTimeout(dtDraw); dtDraw = setTimeout(() => renderPersonal(), 100);
+      }).catch(() => {});
+    }
+    return c.data;
+  };
   // asks the main process which levels the mod has data for (at most every 20 s); the Personal list is drawn again when that changed
   fx.dtRefresh = async function dtRefresh(force) {
     if (dtBusy || (!force && Date.now() - dtAt < 20000)) return;
@@ -1816,7 +1833,7 @@
       colA.appendChild(card(ses ? 'Session attempts' : 'Attempts', null, ses ? kv([['attempts', sFmt(agg.total)]]) : kv([['gd', sFmt(d.attempts)], ['death tracker', sFmt(agg.total)]])));
       colB.appendChild(card(ses ? 'Session playtime' : 'Playtime', null, kv([['Overall', dtDur(sum(pt.general))], ['From 0', dtDur(pt.general.f0)], ['Runs', dtDur(pt.general.runs)], ['Paused time', dtDur(sum(pt.paused))], ['Dead time', dtDur(sum(pt.dead))]])));
       const f0 = Object.entries(agg.f0).map(([p, n]) => [Number(p), n]).sort((x, y) => x[0] - y[0]);
-      colA.appendChild(card('From 0', 'f0', rowsOf(f0.map(([p, n]) => [`${p}%`, n, nb.has(p) ? 'nb' : '']), 'No deaths from 0')));
+      colA.appendChild(card('From 0', 'f0', rowsOf(f0.map(([p, n]) => [`${p}%`, n, (nb.has(p) ? 'nb' : '') + (range && range.from === 0 && range.to === p ? ' hit' : '')]), 'No deaths from 0')));
       const label = (a, b) => (a === 0 && b === 100 ? '100%' : `${a}-${b}%`);   // a run from 0 to the end is "100%", like in the mod
       const runRows = agg.runs.map(([a, b, n], i) => [label(a, b), n, (i && agg.runs[i - 1][0] !== a ? 'gap ' : '') + (range && a === range.from && b === range.to ? 'hit' : '')]);
       colB.appendChild(card('Runs', 'runs', rowsOf(runRows, 'No runs recorded')));
@@ -1832,9 +1849,9 @@
       right.append(gh, ctl, dtGraph(agg, metric, source, range));
       view.replaceChildren(left, right);
       if (range) {
-        const exact = agg.runs.find(([a, b]) => a === range.from && b === range.to);
+        const exact = agg.runs.find(([a, b]) => a === range.from && b === range.to) || (range.from === 0 && agg.f0[range.to] ? [0, range.to, agg.f0[range.to]] : null);
         right.appendChild(el('div', 'fx-note small', exact ? `This run (${range.from}–${range.to}%) was recorded ×${sFmt(exact[2])} by the mod${ses ? ' in this session' : ''}; its range is shaded in the graph.` : `The mod has no run of exactly ${range.from}–${range.to}%${ses ? ' in this session' : ''}; its range is shaded in the graph.`));
-        const hit = view.querySelector('.fx-dt-row.hit'); if (hit) hit.scrollIntoView({ block: 'nearest' });
+        const hit = view.querySelector('.fx-dt-row.hit'); if (hit) hit.scrollIntoView({ block: 'center' });
       }
     }
     draw();
@@ -2189,6 +2206,8 @@
     audio.play().catch(fail);
   }
 
+  // What the song menu showed is kept for 6 hours after it was last opened (until the app closes), so opening it again does not reload it
+  const nongMemo = new Map(), NONG_MEMO_MS = 6 * 3600000;
   async function fillNongs(m, col, songId, levelId) {
     const api = window.aredl;
     const bar = el('div', 'fx-nongbar'), q = el('input', 'fx-input');
@@ -2230,7 +2249,7 @@
       wrap.appendChild(el('p', 'fx-pop-body', 'Jukebox is a Geometry Dash mod that keeps its own copy of every nong and plays the one selected for each song. This menu reads Jukebox’s files again every 2 seconds, so a nong picked in the game shows as Selected here while the menu is open.'));
       const list = el('ul', 'fx-pop-list');
       [
-        ['Download', 'The arrow saves the nong as a file wherever it is chosen. It works in every mode, also while the game is running.'],
+        ['Download', 'The arrow saves the nong or the original song as a file wherever it is chosen. It works in every mode, also while the game is running.'],
         ['Listen', 'The play icon downloads the nong to a temporary file and plays it here in the app, never through Geometry Dash. It keeps playing when this menu is closed, and the status bar shows it with Pause and Stop. When the playback stops (the stop button, the end of the song, another nong or Stop in the status bar) the file is deleted. It works in every mode, also while the game is running.'],
         ['Download to GD', 'Shown when Geometry Dash file changes (Settings › Songs) is Safe or Risky, and hidden when it is Off. Safe saves the nong as the song’s .mp3 in the game folder, after backing up the file that was there. Risky adds the nong to Jukebox and selects it; without Jukebox it works like Safe. A nong Jukebox already has shows Select instead.'],
         ['Select', 'Risky only. Makes Jukebox play the original song or a nong it already has.'],
@@ -2242,7 +2261,10 @@
       ask({ title: 'How Jukebox works here', body: wrap, ok: 'Close', single: true });
     };
     const noJb = { installed: false };
-    const [res0, gd0, jb0, run0] = await Promise.all([api.nongLookup(songId, levelId), api.gdStatus().catch(() => null), api.jukeboxSong(songId).catch(() => noJb), api.gdRunning().catch(() => null)]);
+    const memoKey = `${songId}|${levelId}`, kept = nongMemo.get(memoKey), memo = kept && Date.now() - kept.at < NONG_MEMO_MS ? kept : null;
+    if (memo) memo.at = Date.now();
+    const [res0, gd0, jb0, run0] = memo ? [memo.res, memo.gd, memo.jb, memo.running]
+      : await Promise.all([api.nongLookup(songId, levelId), api.gdStatus().catch(() => null), api.jukeboxSong(songId).catch(() => noJb), api.gdRunning().catch(() => null)]);
     if (!m.overlay.isConnected) return;
     let gd = gd0, jb = jb0 || noJb, running = run0;
     const res = res0 && res0.ok ? res0 : { entries: [], total: 0, error: (res0 && res0.error) || 'The nong list could not be loaded.' };
@@ -2339,6 +2361,16 @@
         pv.addEventListener('click', () => listenTo(play, pv, { songId, levelId }));
         row.appendChild(pv);
       }
+      // The original song can be saved as a file too (from the game server, like Listen)
+      if (item.original) {
+        const dl = el('button', 'btn btn-ghost small-btn nong-icon'); dl.type = 'button'; dl.innerHTML = ICON_DL;
+        dl.setAttribute('aria-label', 'Download the original song'); dl.dataset.tip = 'Download the original song as a file';
+        dl.addEventListener('click', async () => {
+          const r = await busy(dl, () => api.songDownload(songId, item.artist ? `${item.artist} - ${item.name}` : item.name));
+          if (r.ok) showToast('Saved the song'); else if (!r.canceled) showToast(r.error || 'The download failed', 4000);
+        });
+        add(dl);
+      }
       // Download: saves the nong as a file. An icon, always available (also while the game runs).
       if (listed) {
         const dl = el('button', 'btn btn-ghost small-btn nong-icon'); dl.type = 'button'; dl.innerHTML = ICON_DL;
@@ -2390,6 +2422,7 @@
       else if (res.total > res.entries.length) listBox.appendChild(el('div', 'fx-note', `Showing the first ${res.entries.length} of ${res.total.toLocaleString()}. Search to narrow them down.`));
       listBox.scrollTop = scrolled; // a redraw (every 2 seconds, when something changed) keeps the place in the list
       lastSig = JSON.stringify([running, jb]);
+      if (res0 && res0.ok) nongMemo.set(memoKey, { res: res0, gd, jb, running, at: Date.now() });
     }
     q.addEventListener('input', render);
     openBtn.addEventListener('click', async () => {
@@ -2405,6 +2438,7 @@
       if (r.ok) { showToast('The last change was undone'); await refresh(); } else showToast(r.error || 'Could not undo the change', 4500);
     });
     render();
+    if (memo) refresh(); // the list is shown at once; what Jukebox and the game are doing is read again behind it
     // While the menu is open, what Jukebox has selected and whether the game is running are read again every 2 seconds, so a nong picked in the
     // game shows up here and the buttons grey out / come back as the game opens and closes. The list is only redrawn when something changed.
     let checking = false;

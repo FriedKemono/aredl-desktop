@@ -1852,6 +1852,7 @@ ipcMain.handle('window:setOverlay', async (_e, { color, symbolColor } = {}) => {
 //  - The folder is the setting `gdSongsDir` (found automatically, or chosen by hand). It is not synced: it is a path on this computer.
 // ---------------------------------------------------------------------------
 const gdSongs = require('./gd-songs');
+const modInstall = require('./mod-install');
 const deathTracker = require('./death-tracker');
 const { PreviewStream } = require('./preview-stream');
 const nongIndex = require('./nong-index');
@@ -1969,6 +1970,116 @@ ipcMain.handle('gd:launch', async () => {
     }
     if (found.via === 'steam') { await shell.openExternal(GD_STEAM_URL); return { ok: true, via: 'steam' }; }
     return await startGameProgram(found.path);
+  } catch { return { ok: false, error: 'Could not start Geometry Dash.' }; }
+});
+// Quick Launch mod (Settings › Installs). See mod-install.js.
+let modRel = null, modRelAt = 0, modBusy = false;
+async function modRelease(force) {
+  if (!force && modRel && Date.now() - modRelAt < 600000) return modRel;
+  try {
+    const res = await miscFetch(`https://api.github.com/repos/${modInstall.REPO}/releases/latest`, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'AREDL-Desktop' } }, 'Checked the latest Quick Launch release');
+    modRel = res.ok ? modInstall.parseRelease(await res.json()) : null;
+  } catch { modRel = null; }
+  modRelAt = Date.now();
+  return modRel;
+}
+// the mods folder, or the reason nothing may be changed
+async function modTarget() {
+  if (tamperMode() === 'off') return { blocked: 'Geometry Dash file changes are turned off (Settings › Songs).' };
+  const { gdProgram } = loadSettings();
+  const found = await gdSongs.findGame({ saved: typeof gdProgram === 'string' ? gdProgram : '' });
+  if (!found) return { blocked: 'Geometry Dash was not found.' };
+  const dir = modInstall.modsDir(found.path);
+  if (!fs.existsSync(dir)) return { blocked: 'Geode was not found. Install Geode and start the game once.' };
+  return { dir };
+}
+const modClosed = async () => { if (await gdSongs.gameRunning() !== false) throw new Error('Close Geometry Dash first, then try again.'); };
+ipcMain.handle('mod:status', async () => {
+  try {
+    const t = await modTarget();
+    if (t.blocked) return { blocked: t.blocked, installed: false };
+    const have = modInstall.inspect(t.dir), rel = await modRelease();
+    return { installed: have.exists, latest: rel?.version || null, current: !!rel && have.sha === rel.sha };
+  } catch (err) { return { blocked: err.message }; }
+});
+ipcMain.handle('mod:action', async (e, action) => {
+  if (!['install', 'update', 'fix', 'uninstall'].includes(action)) return { ok: false, error: 'Invalid request.' };
+  if (modBusy) return { ok: false, error: 'Another change is still running.' };
+  modBusy = true;
+  try {
+    const t = await modTarget();
+    if (t.blocked) throw new Error(t.blocked);
+    await modClosed();
+    const backupDir = path.join(app.getPath('userData'), 'quicklaunch-backup');
+    if (action === 'uninstall') { modInstall.remove(t.dir, backupDir); return { ok: true }; }
+    if (action === 'install' && modInstall.inspect(t.dir).exists) return { ok: false, error: 'Quick Launch is already installed. Nothing was changed.' };
+    const rel = await modRelease(true);
+    if (!rel) throw new Error('The latest release could not be read from GitHub.');
+    const res = await miscFetch(rel.url, { signal: AbortSignal.timeout(180000) }, `Downloaded Quick Launch ${rel.version}`);
+    if (!res.ok) throw new Error('The download failed. Nothing was changed.');
+    const parts = []; let got = 0;
+    for await (const chunk of res.body) {
+      got += chunk.length;
+      if (got > rel.size) throw new Error('The download did not match the release. Nothing was changed.');
+      parts.push(chunk);
+      if (!e.sender.isDestroyed()) e.sender.send('mod:progress', Math.round(got / rel.size * 100));
+    }
+    await modClosed(); // it may have been started during the download
+    modInstall.write(t.dir, Buffer.concat(parts), rel, backupDir);
+    return { ok: true };
+  } catch (err) { return { ok: false, error: err.code ? `The file could not be changed (${err.code}).` : err.message }; }
+  finally { modBusy = false; }
+});
+// The Open buttons on level and profile pages: start the game with something for Quick Launch to show
+const gdFound = () => { const { gdProgram } = loadSettings(); return gdSongs.findGame({ saved: typeof gdProgram === 'string' ? gdProgram : '' }); };
+const modPresent = (found) => { try { return !!found && modInstall.inspect(modInstall.modsDir(found.path)).exists; } catch { return false; } };
+ipcMain.handle('mod:installed', async () => { try { return modPresent(await gdFound()); } catch { return false; } });
+async function gdAccountId(names) {
+  for (const name of [...new Set(names.filter(n => typeof n === 'string' && n.trim() && n.length <= 40))].slice(0, 2)) {
+    const res = await miscFetch('https://www.boomlings.com/database/getGJUsers20.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' },
+      body: new URLSearchParams({ str: name, secret: 'Wmfd2893gb7' }).toString(),
+      signal: AbortSignal.timeout(8000),
+    }, 'Looked up a player on the game server');
+    const id = res.ok && modInstall.parseAccountId((await res.text()).trim(), name);
+    if (id) return id;
+  }
+  return null;
+}
+const spawnGame = (file, args) => new Promise((resolve) => {
+  const child = require('child_process').spawn(file, args, { cwd: path.dirname(file), detached: true, stdio: 'ignore' });
+  child.once('error', () => resolve({ ok: false, error: 'Could not start Geometry Dash.' }));
+  child.once('spawn', () => { child.unref(); resolve({ ok: true }); });
+});
+ipcMain.handle('mod:open', async (_e, req) => {
+  try {
+    const found = await gdFound();
+    if (!modPresent(found)) return { ok: false, error: 'Install Quick Launch first (Settings › Installs).' };
+    const running = await gdSongs.gameRunning() === true;
+    if (running && tamperMode() === 'off') return { ok: false, error: 'To open while the game runs, set Geometry Dash file changes to Safe or Risky (Settings › Songs).' };
+    let { kind, id } = req || {};
+    if (kind === 'profile') {
+      id = await gdAccountId(Array.isArray(req.names) ? req.names : []);
+      if (!id) return { ok: false, error: 'No Geometry Dash account with this player’s name was found.' };
+    }
+    const arg = modInstall.launchArg(kind, id);
+    if (!arg) return { ok: false, error: 'This cannot be opened in Geometry Dash.' };
+    if (running) {
+      if (await modInstall.sendRequest(modInstall.modsDir(found.path), kind, id)) return { ok: true, sent: true };
+      return { ok: false, error: 'The game did not respond. Update Quick Launch in Settings › Installs, restart Geometry Dash and try again.' };
+    }
+    if (found.via === 'steam') {
+      const steam = process.platform === 'win32' ? await gdSongs.steamRegistryPath() : '';
+      const exe = steam && path.join(steam, 'steam.exe');
+      if (exe && fs.existsSync(exe)) return await spawnGame(exe, ['-applaunch', String(gdSongs.STEAM_APP_ID), arg]);
+      await shell.openExternal(`steam://run/${gdSongs.STEAM_APP_ID}//${arg}/`); // Steam asks before using the argument
+      return { ok: true };
+    }
+    if (process.platform === 'darwin') {
+      return await new Promise((resolve) => require('child_process').execFile('open', ['-a', found.path, '--args', arg], (err) => resolve(err ? { ok: false, error: 'Could not start Geometry Dash.' } : { ok: true })));
+    }
+    return await spawnGame(found.path, [arg]);
   } catch { return { ok: false, error: 'Could not start Geometry Dash.' }; }
 });
 // Reading Jukebox is allowed at every level. { installed, ok, problems, hasSong, songOk, songProblems, original, active, hosted }
@@ -2143,6 +2254,31 @@ ipcMain.handle('song:preview', async (_e, rawId) => {
         return null;
       },
     });
+  } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
+});
+// Saving the original song of a song menu as a file the person chooses
+ipcMain.handle('song:download', async (_e, rawId, name) => {
+  try {
+    const songId = Number(rawId);
+    if (!gdSongs.isSongId(songId)) return { ok: false, error: 'This song has no file to download.' };
+    const base = gdSongs.safeFileName(typeof name === 'string' && name ? name.slice(0, 150) : `Song ${songId}`);
+    const r = await dialog.showSaveDialog(mainWindow, { title: 'Save song', defaultPath: path.join(app.getPath('downloads'), `${base}.mp3`), filters: [{ name: 'Audio', extensions: ['mp3', 'ogg'] }, { name: 'All files', extensions: ['*'] }] });
+    if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+    const info = await miscFetch('https://www.boomlings.com/database/getGJSongInfo.php', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': '' },
+      body: `songID=${songId}&secret=Wmfd2893gb7`,
+      signal: AbortSignal.timeout(8000),
+    }, `Looked up song ${songId} on the game server (to download it)`, (t) => (Pure.gdSongLink(t) ? 'Received: the link of the song file' : 'Received: no link'));
+    const link = info.ok ? Pure.gdSongLink(await info.text()) : null;
+    if (!link) return { ok: false, error: 'The game server has no file for this song.' };
+    const res = await miscFetch(link, { signal: AbortSignal.timeout(180000) }, `Original song download (song ${songId}, to a file)`);
+    if (!res.ok) return { ok: false, error: `The song’s file could not be downloaded (HTTP ${res.status}).` };
+    if (Number(res.headers.get('content-length')) > NONG_MAX_BYTES) return { ok: false, error: 'The file is too large.' };
+    const buf = Buffer.from(await res.arrayBuffer()), kind = buf.length <= NONG_MAX_BYTES && gdSongs.audioKind(buf);
+    if (!kind) return { ok: false, error: 'The song’s link did not give an audio file.' };
+    fs.writeFileSync(kind === 'mp3' ? r.filePath : r.filePath.replace(/\.mp3$/i, `.${kind}`), buf);
+    return { ok: true };
   } catch (err) { return { ok: false, error: err.message || 'The download failed.' }; }
 });
 ipcMain.handle('nong:preview-end', async (_e, id) => {
@@ -3258,7 +3394,11 @@ function pBuild() {
   win.setOpacity(0); win.setIgnoreMouseEvents(true); P.vis = 0; win.showInactive(); // on screen but see-through, so the page counts as visible and the video plays
   win.setAlwaysOnTop(true, 'screen-saver');
   win.webContents.on('will-navigate', (e) => e.preventDefault());
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // the player's own "Watch on YouTube" links open in the default browser; nothing else may leave this window
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https:\/\/((www\.|m\.)?youtube\.com|youtu\.be)\//i.test(url)) openExternalSafe(url);
+    return { action: 'deny' };
+  });
   win.webContents.on('enter-html-full-screen', () => pFullscreen(P, true));
   win.webContents.on('leave-html-full-screen', () => pFullscreen(P, false));
   // scrolling the wheel over a docked video scrolls the page under it (with the same kind of scroll: notched wheel or trackpad, and its speed)

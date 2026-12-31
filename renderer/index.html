@@ -1186,6 +1186,15 @@
         </div>
       </div>
 
+      <h3 class="settings-section">Installs</h3>
+      <div class="settings-card wide" id="installsCard">
+        <h3>Quick Launch</h3>
+        <p><small>A Geode mod that opens a level or profile when Geometry Dash starts. Needs Geode, and Geometry Dash file changes set to Safe or Risky (Settings › Songs). Checking and downloading use GitHub.</small></p>
+        <p id="modState" role="status">Checking…</p>
+        <progress max="100" value="0" hidden style="width:100%"></progress>
+        <p><button type="button" class="btn btn-ghost small-btn" data-mod="install" hidden>Install</button> <button type="button" class="btn btn-ghost small-btn" data-mod="update" hidden>Update</button> <button type="button" class="btn btn-ghost small-btn" data-mod="fix" hidden>Fix</button> <button type="button" class="btn btn-ghost small-btn" data-mod="uninstall" hidden>Uninstall</button> </p>
+      </div>
+
       <h3 class="settings-section">Advanced</h3>
       <div class="settings-card wide">
         <div class="setting-lines">
@@ -1347,6 +1356,7 @@
   <script src="features.js"></script>
   <script src="packs.js"></script>
   <script src="extras.js"></script>
+  <script src="installs.js"></script>
   <script src="webhook.js"></script>
   <script src="discord.js"></script>
   <script src="card.js"></script>

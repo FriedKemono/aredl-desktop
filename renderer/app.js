@@ -3461,7 +3461,7 @@ function plStatsHtml(done) {
     [nums(x => x.r.pointsNum), n => n.toLocaleString(undefined, { maximumFractionDigits: 2 }), true],  // points
     [nums(x => x.e.attempts), n => Math.round(n).toLocaleString(), true],                              // attempts
     [nums(x => x.e.completions ?? 1), n => trim(n, 1), true],                                          // completions
-    none, none, none, none,                                                                            // date, physics, version, days since
+    none, none, none,                                                                                  // date, version, days since
   ];
   const stat = (arr, kind) => {
     if (!arr.length) return null;
@@ -3480,16 +3480,52 @@ function plStatsHtml(done) {
       return `<span class="pl-cell">${v == null ? '—' : escapeHtml(fmt(v))}</span>`;
     }).join('');
     // blank under #, the label under Level, a dash under Difficulty, then the columns, then two blanks (ID, actions)
-    return `<div class="pl-row pl-stat"><span></span><span class="pl-stat-label">${kind}</span><span class="pl-cell">—</span>${cells}<span></span><span></span></div>`;
+    return `<div class="pl-row pl-stat"><span></span><span class="pl-stat-label">${kind}</span><span class="pl-cell">—</span>${cells}<span></span><span></span><span></span></div>`;
   }).join('');
   return `<div class="pl-section-title">Statistics <span class="dim-count">(${done.length} completed)</span></div>${rows}`;
+}
+
+// Does the Death Tracker data hold this run? A run from 0 is a death (or the completion) at that % from 0.
+function plDtHasRun(id, from, to) {
+  const d = window.fx && fx.dtInfo ? fx.dtInfo(id) : null;
+  return !!d && (d.runs.has(`${from}-${to}`) || (from === 0 && d.f0.has(to)));
+}
+const plCheck = (cls, tip) => `<svg class="pl-check ${cls}" viewBox="0 0 20 20" role="img" aria-label="${escapeHtml(tip)}" data-tip="${escapeHtml(tip)}"><circle cx="10" cy="10" r="8.25"/><path d="M6.3 10.3l2.6 2.6 4.9-5.3"/></svg>`;
+const plRunCheck = (e, r) => (plDtHasRun(r.id, plStartOf(e) ?? 0, Number(e.percent)) ? plCheck('ok', 'Green: this run is recorded in Death Tracker') : '');
+
+// Your submissions, for the Validity column: level id -> accepted or not. Asked for at most every 5 minutes per list.
+const plSubs = {};
+function plSubmissionsOf(mode) {
+  if (!state.signedIn) return null;
+  const s = plSubs[mode] || (plSubs[mode] = { at: 0, map: null });
+  if (Date.now() - s.at > 300000) {
+    s.at = Date.now();
+    window.aredl.getSubmissions(mode).then((data) => {
+      const map = new Map();
+      (Array.isArray(data) ? data : (data?.data || data?.submissions || data?.items || data?.results || [])).forEach((it) => {
+        const id = String(subLevelId(it));
+        map.set(id, map.get(id) || /accept|approv/i.test(subStatus(it)));
+      });
+      s.map = map; renderPersonal();
+    }).catch(() => {});
+  }
+  return s.map;
+}
+function plValidityHtml(e, r) {
+  const mode = tabModes.personal, id = String(r.id), subs = plSubmissionsOf(mode);
+  const accepted = state.signedIn && (modeStore[mode].completedIds.has(id) || subs?.get(id) === true);
+  const sub = accepted ? plCheck('ok', 'Submission — green: accepted')
+    : subs?.has(id) ? plCheck('wait', 'Submission — yellow: submitted, not accepted')
+      : plCheck('none', !state.signedIn ? 'Submission — hollow: sign in to check' : !subs ? 'Submission — hollow: not loaded' : 'Submission — hollow: none found');
+  const dt = plDtHasRun(r.id, 0, 100) ? plCheck('ok', 'Death Tracker — green: the completion is recorded') : plCheck('none', 'Death Tracker — hollow: no completion recorded');
+  return `<span class="pl-cell pl-validity">${sub}${dt}</span>`;
 }
 
 // the play and edit buttons of an entry (in a row, and in the runs inside a level)
 function plActionButtons(e, r) {
   // the Death Tracker skull: only for a level the mod has data for; a run passes the % it covers
   const dtBtn = (window.fx && fx.dtHas && fx.dtHas(r.id))
-    ? `<button type="button" class="icon-tool" data-pl-dt="${escapeHtml(String(r.id))}"${plIsDone(e) ? '' : ` data-pl-dt-from="${plStartOf(e) ?? 0}" data-pl-dt-to="${Number(e.percent)}"`} data-tip="Deaths from the Death Tracker mod" aria-label="Show the Death Tracker data"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.2a6.5 6.2 0 0 1 13 0c0 1.9-.8 3.2-2 4v2.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-2.3c-1.2-.8-2-2.1-2-4z"/><circle cx="7.3" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.7" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><path d="M10 11.6l-.8 1.5h1.6zM8.2 16.3v-2M10 16.3v-1.6M11.8 16.3v-2"/></svg></button>`
+    ? `<button type="button" class="icon-tool${plDtHasRun(r.id, plIsDone(e) ? 0 : plStartOf(e) ?? 0, plIsDone(e) ? 100 : Number(e.percent)) ? ' dt-has' : ''}" data-pl-dt="${escapeHtml(String(r.id))}"${plIsDone(e) ? '' : ` data-pl-dt-from="${plStartOf(e) ?? 0}" data-pl-dt-to="${Number(e.percent)}"`} data-tip="Deaths from the Death Tracker mod" aria-label="Show the Death Tracker data"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.2a6.5 6.2 0 0 1 13 0c0 1.9-.8 3.2-2 4v2.3a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-2.3c-1.2-.8-2-2.1-2-4z"/><circle cx="7.3" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><circle cx="12.7" cy="9.4" r="1.5" fill="currentColor" stroke="none"/><path d="M10 11.6l-.8 1.5h1.6zM8.2 16.3v-2M10 16.3v-1.6M11.8 16.3v-2"/></svg></button>`
     : '';
   return `${dtBtn}${e.video ? `<button type="button" class="icon-tool" data-pl-video="${escapeHtml(e.video)}" data-pl-title="${escapeHtml(r.name || 'Video')}" data-tip="Play in the miniplayer (Ctrl-click: open in the browser)" aria-label="Play the video in the miniplayer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2.5" y="5" width="15" height="10" rx="3"/><path d="M8.5 7.8v4.4l3.8-2.2z" fill="currentColor"/></svg></button>` : ''}<button class="icon-tool" data-pl-edit="${escapeHtml(e.id)}" data-tip="Edit" aria-label="Edit"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16l1-4 8.5-8.5a1.6 1.6 0 0 1 2.3 2.3L7.3 14.3 4 16Z"/></svg></button>`;
 }
@@ -3521,12 +3557,10 @@ function renderPersonal() {
   const rowHtml = ({ e, r, rank, hardest }, inProgress) => {
     const days = plDaysSince(e.date);
     const cls = !inProgress ? (rank === 1 ? ' rank1' : rank === 2 ? ' rank2' : rank === 3 ? ' rank3' : '') : '';
-    const phys = plPhysicsOf(e);
-    const physText = phys ? (/^[\d.]+$/.test(phys) ? `${phys} Phys` : phys) : '';
     const tag = rank === 1 ? 'CH' : (hardest ? 'H' : '');
     // (H) / (CH) sits beside the number rather than under it, so no row is taller than another
     const first = inProgress
-      ? `<span class="pl-pct"><b>${plRunText(e)}</b></span>`
+      ? `<span class="pl-pct">${plRunCheck(e, r)}<b>${plRunText(e)}</b></span>`
       : `<span class="pl-rank"><span class="pl-rank-wrap"><b class="rank-badge">${rank}</b>${tag ? `<span class="pl-rank-tag">(${tag})</span>` : ''}</span></span>`;
     const dayText = days != null ? plDaysText(e.date) : '';
     const key = plLevelKey({ e, r }), nested = inProgress ? [] : (nestedByKey.get(key) || []);
@@ -3544,10 +3578,10 @@ function renderPersonal() {
       ${cell('Attempts', e.attempts != null ? Number(e.attempts).toLocaleString() : '', e.attempts != null ? e.attempts : '')}
       ${inProgress ? '' : cell('Completions', String(e.completions ?? 1), e.completions ?? 1)}
       ${cell('Date', plFmtDate(e.date), e.date ? plFmtDate(e.date) : '')}
-      ${cell('Physics', escapeHtml(physText), physText)}
       ${cell('Version', escapeHtml(e.version || ''), e.version || '')}
       ${cell('Days since', escapeHtml(dayText), dayText, ' dim')}
       ${cell('Level ID', escapeHtml(String(r.id || '')), String(r.id || ''), ' dim')}
+      ${inProgress ? '' : plValidityHtml(e, r)}
       <span class="pl-actions-cell">
         ${plActionButtons(e, r)}
       </span>
@@ -3561,7 +3595,7 @@ function renderPersonal() {
     const key = plLevelKey(x), list = (nestedByKey.get(key) || []).slice().sort(byRunOrder);
     if (!list.length) return '';
     const items = list.map(({ e, r }) => `<div class="pl-run-row">
-        <b class="pl-run-pct">${plRunText(e)}</b>
+        <b class="pl-run-pct">${plRunCheck(e, r)}${plRunText(e)}</b>
         <span class="pl-run-bar" style="--from:${plStartOf(e) ?? 0}%;--pct:${Number(e.percent)}%"><i></i></span>
         <span class="pl-run-cell">${e.attempts != null ? Number(e.attempts).toLocaleString() : '—'}</span>
         <span class="pl-run-cell">${e.date ? plFmtDate(e.date) : '—'}</span>
@@ -3589,7 +3623,7 @@ function renderPersonal() {
       return sub + rowWithRuns(x, inProgress);
     }).join('');
   };
-  const head = (first, inProgress) => `<div class="pl-row pl-head">${[first, 'Level', 'Difficulty', 'Tier', 'AREDL', 'Points', 'Attempts', inProgress ? null : 'Completions', 'Date', 'Physics', 'Version', 'Days since', 'ID', ''].filter(t => t !== null).map(t => `<span>${t}</span>`).join('')}</div>`;
+  const head = (first, inProgress) => `<div class="pl-row pl-head">${[first, 'Level', 'Difficulty', 'Tier', 'AREDL', 'Points', 'Attempts', inProgress ? null : 'Completions', 'Date', 'Version', 'Days since', 'ID', inProgress ? null : 'Validity', ''].filter(t => t !== null).map(t => `<span>${t}</span>`).join('')}</div>`;
   el.innerHTML = done.length ? head('#') + withSubheads(done, false, appSettings.plSort) + plStatsHtml(done) : '<div class="state">No completed levels yet.</div>';
   // levels you have progress on (under 100%) sit below, on their own
   const wrap = $('#plProgressWrap');
@@ -5118,6 +5152,30 @@ function youtubeSearchUrl(name) {
 const toolIcon = (d) => `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 // Every button that can sit beside a level's name, in the order they appear. The ids are Pure.LEVEL_TOOL_IDS; the setting
 // hiddenTools lists the ones switched off (Settings › Level buttons). Each has its own icon: no two look alike.
+// The Open button (level titles and profiles): starts Geometry Dash on this page through the Quick Launch mod
+let quickLaunchReady = false;
+const OPEN_TIP = () => (quickLaunchReady ? 'Open in Geometry Dash' : 'Install Quick Launch to use this (Settings › Installs)');
+function openGdHtml(kind, id, extra = '') {
+  return `<button type="button" class="btn btn-ghost small-btn ${extra}" data-gd-open="${kind}" data-gd-id="${escapeHtml(String(id))}" data-tip="${escapeHtml(OPEN_TIP())}"${quickLaunchReady ? '' : ' disabled'}>Open</button>`;
+}
+async function refreshOpenButtons() {
+  try { quickLaunchReady = await window.aredl.modInstalled(); } catch { quickLaunchReady = false; }
+  document.querySelectorAll('[data-gd-open]').forEach(b => { b.disabled = !quickLaunchReady; b.dataset.tip = OPEN_TIP(); });
+}
+refreshOpenButtons();
+window.addEventListener('focus', refreshOpenButtons);
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-gd-open]');
+  if (!b || b.disabled) return;
+  e.preventDefault(); e.stopPropagation();
+  b.disabled = true;
+  const kind = b.dataset.gdOpen, data = state.profileInfo?.data;
+  let r;
+  try { r = await window.aredl.modOpen({ kind, id: b.dataset.gdId, names: kind === 'profile' ? [data?.global_name, data?.username] : undefined }); } catch { r = null; }
+  showToast(r?.ok ? (r.sent ? 'Sent to Geometry Dash.' : 'Starting Geometry Dash…') : (r?.error || 'Could not start Geometry Dash.'), r?.ok ? 1600 : 4000);
+  refreshOpenButtons();
+}, true);
+
 const LEVEL_TOOLS = [
   { id: 'follow',  name: 'Follow level',          icon: '<path d="M5.5 8a4.5 4.5 0 0 1 9 0c0 4 1.5 5 1.5 5H4s1.5-1 1.5-5Z"/><path d="M8.5 16a1.7 1.7 0 0 0 3 0"/>' },
   { id: 'picture', name: 'View backdrop picture', icon: '<rect x="2.8" y="4" width="14.4" height="12" rx="2.4"/><circle cx="7.4" cy="8.4" r="1.4"/><path d="M3.5 14.5l4-3.7 3 2.6 2.2-2 3.8 3.6"/>' },
@@ -6231,7 +6289,7 @@ function selectLevel(level, { force = false } = {}) {
   const diffHtml = diffCellHtml(level);
 
   const detailHtml = `
-    <h2 class="detail-title">${level.position != null ? `<span class="title-pos" data-fx="text" data-fx-key="title:pos">#${level.position}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span>` : ''}<span class="title-name" data-fx="text" data-fx-key="title:name">${escapeHtml(level.name)}</span>${levelToolsHtml(level, { follow: true, song: true, fxKey: 'title:tools' })}<span class="wheel title-wheel" id="detailWheel" role="status" aria-label="Updating this level" aria-hidden="true"></span></h2>
+    <h2 class="detail-title">${level.position != null ? `<span class="title-pos" data-fx="text" data-fx-key="title:pos">#${level.position}</span><span class="title-divider" data-fx="move" data-fx-key="title:divider"></span>` : ''}<span class="title-name" data-fx="text" data-fx-key="title:name">${escapeHtml(level.name)}</span>${levelToolsHtml(level, { follow: true, song: true, fxKey: 'title:tools' })}<span class="wheel title-wheel" id="detailWheel" role="status" aria-label="Updating this level" aria-hidden="true"></span>${openGdHtml('level', level.level_id, 'title-open')}</h2>
     <div class="detail-inner">
       ${videoStageHtml(false)}
       <p class="detail-desc" data-fx="text" data-fx-key="desc">${desc}</p>
@@ -6342,7 +6400,7 @@ function updateMultiCaption(i) {
   const el = document.getElementById('multiCaption');
   if (!l || !el) return;
   morphPanel(() => {
-    el.innerHTML = `${l.position != null ? `<span class="multi-caption-pos" data-fx="text" data-fx-key="cap:pos">#${l.position}</span>` : ''}<span class="multi-caption-name" data-fx="text" data-fx-key="cap:name">${escapeHtml(l.name)}</span>${levelToolsHtml(l, { follow: true, song: true, end: true, fxKey: 'cap:tools' })}<span class="multi-caption-count" data-fx="text" data-fx-key="cap:count">${i + 1} / ${multiOrder.length}</span>`;
+    el.innerHTML = `${l.position != null ? `<span class="multi-caption-pos" data-fx="text" data-fx-key="cap:pos">#${l.position}</span>` : ''}<span class="multi-caption-name" data-fx="text" data-fx-key="cap:name">${escapeHtml(l.name)}</span>${levelToolsHtml(l, { follow: true, song: true, end: true, fxKey: 'cap:tools' })}<span class="multi-caption-count" data-fx="text" data-fx-key="cap:count">${i + 1} / ${multiOrder.length}</span>${openGdHtml('level', l.level_id, 'title-open')}`;
   });
 }
 
@@ -8459,7 +8517,7 @@ function renderProfile(data, { isMe }) {
           ${avatar ? `<img class="profile-avatar" src="${avatar}" alt="">` : `<div class="profile-avatar-fallback">${escapeHtml(initials)}</div>`}
           <div class="profile-name">${flag}<span>${escapeHtml(displayName)}</span></div>
           <div class="profile-clan">CLAN: ${escapeHtml(clanLabel.toUpperCase())}</div>
-          <div class="profile-actions"><button type="button" class="btn btn-ghost small-btn" data-profile-card>Export card</button>${!isMe && state.signedIn ? '<button type="button" class="btn btn-ghost small-btn" data-profile-compare>Compare with me</button>' : ''}</div>
+          <div class="profile-actions"><button type="button" class="btn btn-ghost small-btn" data-profile-card>Export card</button>${openGdHtml('profile', data.id)}${!isMe && state.signedIn ? '<button type="button" class="btn btn-ghost small-btn" data-profile-compare>Compare with me</button>' : ''}</div>
           <p class="profile-bio">${data.description ? escapeHtml(data.description) : "This user hasn't provided a description yet."}</p>
           <div class="profile-point-trio">
             <div class="stat"><div class="stat-label">Level Points</div><div class="stat-value">${levelPoints != null ? formatPoints(levelPoints) : '—'}</div></div>

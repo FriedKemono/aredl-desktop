@@ -17,7 +17,7 @@
   const isoNow = () => new Date().toISOString();
 
   const HIST_STEP = 20, openHist = new Map(); // note key -> how many history rows are shown (only while the page is open; not saved)
-  let notes = [], loaded = false, loading = null, on = false, saveTimer = null;
+  let showArchived = false, notes = [], loaded = false, loading = null, on = false, saveTimer = null;
 
   function load() {
     if (loaded) return Promise.resolve();
@@ -115,7 +115,9 @@
     head.appendChild(a);
     const live = liveOf(n); if (live && live.position != null) head.appendChild(el('span', 'tag', `#${live.position}`));
     const rm = el('button', 'fx-x pl-note-remove'); rm.type = 'button'; rm.innerHTML = ICON_X; rm.setAttribute('aria-label', `Remove the notes for ${nameOf(n)}`); rm.dataset.tip = 'Remove this level from Notes'; rm.dataset.remove = '1';
-    head.appendChild(rm);
+    const ar = el('button', 'btn small-btn pl-note-archive', n.archived ? 'Restore' : 'Archive'); ar.type = 'button'; ar.dataset.archive = '1';
+    ar.dataset.tip = n.archived ? 'Put this level back in Notes' : 'Hide this level and keep its notes, days and history';
+    head.append(ar, rm);
     const ta = el('textarea', 'fx-textarea pl-note-text'); ta.rows = 4; ta.maxLength = MAX_TEXT; ta.placeholder = 'Notes…'; ta.value = n.text || ''; ta.setAttribute('aria-label', `Notes for ${nameOf(n)}`);
     c.append(head, el('div', 'pl-dt'), ta, dayBox(n));
     return c;
@@ -129,13 +131,23 @@
     box.replaceChildren();
     const head = el('div', 'fx-stats-head'); head.appendChild(el('strong', null, `${modeLabel(mode)} list – notes`));
     const act = el('div', 'fx-stat-actions'), add = el('button', 'btn small-btn', '+ Add note'); add.type = 'button'; add.id = 'plNotesAdd'; act.appendChild(add); head.appendChild(act); box.appendChild(head);
-    const list = notes.filter(n => n.mode === mode).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const all = notes.filter(n => n.mode === mode), archived = all.filter(n => n.archived);
+    const list = all.filter(n => !n.archived).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
     if (!list.length) { box.appendChild(el('div', 'state', `No ${mode === 'platformer' ? 'platformer ' : ''}notes yet. Press + Add note to choose a level, then write notes and count days under it.`)); }
     else {
       const banner = el('div', 'pl-dt pl-dt-banner'), wrap = el('div', 'pl-notes-list'), results = [];
       list.forEach(n => { const c = card(n); wrap.appendChild(c); results.push(paintTracker(n, c.querySelector('.pl-dt'))); });
       box.append(banner, wrap);
       paintLast(banner, results);
+    }
+    if (archived.length) {
+      const tog = el('button', 'btn btn-ghost small-btn', `${showArchived ? 'Hide' : 'Show'} archived (${archived.length})`); tog.type = 'button'; tog.id = 'plNotesArchived';
+      box.appendChild(tog);
+      if (showArchived) {
+        const wrap = el('div', 'pl-notes-list');
+        archived.forEach(n => { const c = card(n); wrap.appendChild(c); paintTracker(n, c.querySelector('.pl-dt')); });
+        box.appendChild(wrap);
+      }
     }
     if (tab) tab.scrollTop = keep;
   }
@@ -147,15 +159,22 @@
     if (!l) return;
     await load();
     const existing = notes.find(n => n.mode === mode && String(n.level_id) === String(l.level_id));
+    if (existing && existing.archived) { await setArchived(keyOf(existing), false); return; }
     if (existing) { showToast(`“${nameOf(existing)}” is already in Notes`); const c = cardOf(keyOf(existing)); if (c) c.scrollIntoView({ block: 'center', behavior: 'smooth' }); return; }
     const at = isoNow();
     notes.push({ level_id: l.level_id, mode, name: l.name || '', text: '', days: 0, lastAt: null, lastPlusAt: null, history: [], createdAt: at, updatedAt: at });
     await flush(); render();
     const c = cardOf(`${mode}:${l.level_id}`); if (c) { c.scrollIntoView({ block: 'center' }); const t = c.querySelector('textarea'); if (t) t.focus(); }
   }
+  async function setArchived(key, value) {
+    const n = find(key); if (!n) return;
+    if (value) n.archived = true; else delete n.archived;
+    n.updatedAt = isoNow(); await flush(); render();
+    showToast(value ? `Archived “${nameOf(n)}”` : `Restored “${nameOf(n)}”`);
+  }
   async function removeNote(key) {
     const n = find(key); if (!n) return;
-    const ok = await fx.confirm({ title: 'Remove from Notes?', body: `The notes, the day counter and the click history for “${nameOf(n)}” will be deleted. This can’t be undone.`, confirmLabel: 'Remove', danger: true });
+    const ok = await fx.confirm({ title: 'Remove from Notes?', body: `The notes, the day counter and the click history for “${nameOf(n)}” will be deleted. This can’t be undone. To keep them, cancel and use Archive instead.`, confirmLabel: 'Remove', danger: true });
     if (!ok) return;
     notes = notes.filter(x => keyOf(x) !== key); openHist.delete(key); await flush(); render();
   }
@@ -179,7 +198,7 @@
     await flush();
     refreshDay(key);
     const banner = document.querySelector('#plNotes .pl-dt-banner'), c = cardOf(key); // "Logged" may have changed
-    if (c && banner) { await paintTracker(n, c.querySelector('.pl-dt')); paintLast(banner, notes.filter(x => x.mode === tabModes.personal).map(x => paintTracker(x, cardOf(keyOf(x))?.querySelector('.pl-dt') || el('div')))); }
+    if (c && banner) { await paintTracker(n, c.querySelector('.pl-dt')); paintLast(banner, notes.filter(x => x.mode === tabModes.personal && !x.archived).map(x => paintTracker(x, cardOf(keyOf(x))?.querySelector('.pl-dt') || el('div')))); }
   }
 
   fx.showNotes = function showNotes(want) {
@@ -198,6 +217,8 @@
     const t = e.target.closest('button'); if (!t || !box.contains(t)) return;
     const c = t.closest('.pl-note');
     if (t.id === 'plNotesAdd') addLevel();
+    else if (t.id === 'plNotesArchived') { showArchived = !showArchived; render(); }
+    else if (c && t.dataset.archive) setArchived(c.dataset.noteKey, !find(c.dataset.noteKey)?.archived);
     else if (c && t.dataset.remove) removeNote(c.dataset.noteKey);
     else if (c && t.dataset.day && !t.disabled) bump(c.dataset.noteKey, Number(t.dataset.day));
     else if (c && t.dataset.hist && !t.disabled) {

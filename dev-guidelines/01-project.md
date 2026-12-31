@@ -70,3 +70,6 @@ The page is served from a local server (`http://127.0.0.1:<port>`), not `file://
 ```
 
 Every item has a very short title (1–4 words). The title shows in bold before the text in "What's new" and in the release notes.
+
+## Installs (Quick Launch mod)
+`mod-install.js` (file handling), `renderer/installs.js` (Settings › Installs), handlers `mod:*` in `main.js`. Releases come from FriedKemono/quicklaunch. Only `local.quicklaunch.geode` is ever written, after a size and SHA-256 check, with a backup in the data folder; refused while the game runs or with `gdTamper` off. The Open buttons (`openGdHtml` in `renderer/app.js`, `mod:open`) launch the game with `--geode:local.quicklaunch.level|profile=ID`; profiles look up the account ID by player name on the game server. If the game is running, `sendRequest` writes `local.quicklaunch.request` in the mods folder instead (needs `gdTamper` not off; mod 1.0.1 or later).

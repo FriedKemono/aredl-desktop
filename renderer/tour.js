@@ -304,6 +304,13 @@
   // the play button of the Original row in the open song menu
   const originalPlay = () => { const row = [...document.querySelectorAll('.fx-modal.songmenu .fx-nongrow')].find(r => [...r.querySelectorAll('.fx-chip')].some(c => c.textContent === 'Original')); return row ? row.querySelector('.nong-icon') : null; };
   const SPOTLIGHTS = {
+    'installs': {
+      tab: 'settings',
+      target: '#installsCard h3',
+      side: 'bottom',
+      title: 'Installs',
+      body: 'Install, update, fix or uninstall the Quick Launch mod here.',
+    },
     'discord-webhook': {
       tab: 'settings',
       target: '#discordCard h3',
